@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.0
+
+- **Every analysis is pinned to a commit.** `pin.yaml` beside each one names the repository, the commit and the
+  folder it came from, and carries git's own hash of the module, so a file changed under labtrack's feet is
+  noticed and not run. A branch is never followed: a branch moves, and a number in a paper must not.
+- **Every result says what worked it out**, down to the commit, and keeps saying it for ever. Install a newer
+  analysis and labtrack says so on the old result; working it out again records a second entry beside the first,
+  which is left exactly as it was.
+- **Nothing is built in any more.** labtrack carries its three analyses as an installer's payload: on first use
+  they are offered with tickboxes, any can be left out, and installing one writes it into the library pinned to
+  the labtrack commit it was built from. A build whose analyses were not committed says so rather than naming a
+  commit the module doesn't match.
+- **Analyses from a repository.** **Settings > Analyses** installs one from a module repository on GitHub, at the
+  commit you name or at the newest. *Check for newer* asks the module repositories and installs nothing; where
+  something is on automatic, labtrack asks by itself every few hours and still waits to be told before it
+  installs. Moving up is always a click.
+- An analysis can be taken out. What it worked out stays recorded and readable, pin and all; the run is still
+  listed, and says which analysis is missing.
+- labdomain 0.3.0: a file can be read at one commit, in bytes, and a path's newest commit asked for.
+
 ## 0.8.0
 
 - **Counting by eye.** *Count by eye* lays out an empty plate the shape of the one the run was done on — rows

@@ -3,9 +3,19 @@
 use labtrack_core::plugin::{self, Input, Job, Mark, Outcome, Plugins};
 use std::collections::BTreeMap;
 
+/// The three analyses labtrack carries, installed into a library of their own, as the installer installs them.
 fn plugins() -> Plugins {
-    let p = Plugins::load(std::path::Path::new("/nowhere"));
+    static WHERE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    let library = WHERE.get_or_init(|| {
+        let library = tempfile::tempdir().unwrap().keep();
+        for offered in plugin::carried(&library) {
+            plugin::install_carried(&library, &offered.id, "2026-12-24").unwrap();
+        }
+        library
+    });
+    let p = Plugins::load(library);
     assert_eq!(p.problems, Vec::<String>::new());
+    assert_eq!(p.all.len(), 3, "nothing is live until it is installed");
     p
 }
 fn mark(row: usize, col: usize, role: &str, values: &[(&str, &str)]) -> Mark {
@@ -239,7 +249,7 @@ fn an_analysis_that_isnt_one_is_refused() {
     std::fs::write(dir.join("analysis.wasm"), b"not a module").unwrap();
     let plugins = Plugins::load(tmp.path());
     assert!(plugins.problems[0].contains("isn't a WebAssembly module"), "{:?}", plugins.problems);
-    assert_eq!(plugins.all.len(), 3, "the built-in ones are still there");
+    assert_eq!(plugins.all.len(), 0, "a folder that isn't an analysis leaves nothing installed");
     // A module that does nothing a plugin should.
     std::fs::write(dir.join("analysis.wasm"), b"\0asm\x01\0\0\0").unwrap();
     let plugins = Plugins::load(tmp.path());

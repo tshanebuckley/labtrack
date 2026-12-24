@@ -4289,7 +4289,7 @@ dependencies = [
 
 [[package]]
 name = "labdomain"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "miniz_oxide 0.8.9",
  "serde",
@@ -4301,7 +4301,7 @@ dependencies = [
 
 [[package]]
 name = "labtrack"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "gpui-kit",
@@ -4317,7 +4317,7 @@ dependencies = [
 
 [[package]]
 name = "labtrack-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "calamine",
  "chrono",
@@ -4339,7 +4339,7 @@ dependencies = [
 
 [[package]]
 name = "labtrack-plugin-api"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "serde",
  "serde_json",

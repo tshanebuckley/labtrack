@@ -89,6 +89,8 @@ pub struct Shell {
     pub filter: GraphFilter,
     pub search: Search,
     pub github: GitHub,
+    /// What is typed to put an analysis in from a repository.
+    pub adding: crate::github::Adding,
     pub find_sample: Entity<InputState>,
     /// Samples screen: the kind shown (none: all), and whether those used up are.
     pub kind: Option<String>,
@@ -156,6 +158,7 @@ impl Shell {
             filter,
             search,
             github: GitHub::new(),
+            adding: crate::github::Adding::new(window, cx),
             find_sample,
             kind: None,
             gone: false,

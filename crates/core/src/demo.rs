@@ -28,8 +28,9 @@ fn dish(vessel: &str, label: &str, count: u32) -> NewVessel {
     NewVessel { vessel: vessel.into(), label: label.into(), count: Some(count), ..Default::default() }
 }
 
-/// `lib` needs the example lab's `units`.
-pub fn fill(store: &mut Store, lib: &Library) -> Result<()> {
+/// `lib` needs the example lab's `units`. `library` is the lab's library folder: the analyses labtrack carries
+/// are installed into it, as the installer would, so that the demo has the worked-out plates it shows.
+pub fn fill(store: &mut Store, lib: &Library, library: &std::path::Path) -> Result<()> {
     let hsv = |strain: &str| rec(json!({"virus": "Herpes simplex virus 1", "strain": strain, "moi": "0.1"}));
     let acv = rec(json!({"agents": [{"name": "Acyclovir", "conc": "50", "conc_unit": "µM"}]}));
     let medium = |m: &str| rec(json!({"name": m}));
@@ -216,7 +217,7 @@ pub fn fill(store: &mut Store, lib: &Library) -> Result<()> {
         make::run(store, lib, on(1, "SB", ""), bca)?;
     }
 
-    analyse(store)?;
+    analyse(store, library)?;
 
     // What is planned: a run, a staining, and the last dish through to blocks.
     let plan = |days: i64| Entry { mode: Mode::Planned, ..on(-days, "SB", "") };
@@ -260,11 +261,15 @@ pub fn fill(store: &mut Store, lib: &Library) -> Result<()> {
 ///
 /// The files are the ones in `examples/`: what a QuantStudio and a plate reader write. The marks are made the
 /// way a person makes them on the screen, by reading the sample and the gene off the file itself.
-fn analyse(store: &mut Store) -> Result<()> {
+fn analyse(store: &mut Store, library: &std::path::Path) -> Result<()> {
     use crate::analysis::{self, Marked};
     use crate::plugin::{Mark, Plugins};
     use std::collections::BTreeMap;
-    let plugins = Plugins::load(std::path::Path::new(""));
+    // The installer's part, done for the demo: the three analyses labtrack carries, pinned as it pins them.
+    for (id, _, _) in crate::plugin::carried(library).iter().map(|o| (o.id.clone(), 0, 0)).collect::<Vec<_>>() {
+        crate::plugin::install_carried(library, &id, &crate::event::When::now().date.to_string())?;
+    }
+    let plugins = Plugins::load(library);
     let run_of = |store: &Store, kind: &str| -> Option<(uuid::Uuid, uuid::Uuid)> {
         store.tracks().iter().find_map(|t| t.nodes.iter().find(|n| n.kind == kind && !n.planned).map(|n| (t.id, n.id)))
     };

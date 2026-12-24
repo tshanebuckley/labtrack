@@ -21,6 +21,10 @@ pub struct Analysis {
     pub plugin: String,
     pub plugin_name: String,
     pub plugin_version: u32,
+    /// Which analysis this was, down to the commit. None for one that was run before analyses were pinned, or
+    /// from a folder someone filled in by hand.
+    #[serde(default)]
+    pub pin: Option<crate::plugin::Pin>,
     pub sheet: Sheet,
     pub marks: Vec<Mark>,
     #[serde(default)]
@@ -93,6 +97,7 @@ pub fn record(store: &mut Store, track: Uuid, entry: Entry, plugin: &Plugin, nod
         plugin: plugin.id.clone(),
         plugin_name: plugin.name.clone(),
         plugin_version: plugin.version,
+        pin: plugin.pin.clone(),
         sheet,
         marks,
         settings,
@@ -114,6 +119,24 @@ pub fn of_node(track: &Track, node: Uuid) -> Vec<(&crate::event::Event, &Analysi
             _ => None,
         })
         .collect()
+}
+
+/// Whether a newer analysis is installed than the one this was worked out with.
+pub fn is_behind(analysis: &Analysis, now: &crate::plugin::Plugin) -> bool {
+    match (&analysis.pin, &now.pin) {
+        (Some(was), Some(is)) => was.commit != is.commit || was.hash != is.hash,
+        // Nothing to compare: say nothing rather than cry wolf.
+        _ => false,
+    }
+}
+
+/// What worked an analysis out, in a line: "qPCR v1 · tshanebuckley/labtrack · a3f9c21".
+pub fn worked_out_by(analysis: &Analysis) -> String {
+    let name = format!("{} v{}", analysis.plugin_name, analysis.plugin_version);
+    match &analysis.pin {
+        Some(pin) if !pin.commit.is_empty() => format!("{name} · {}", pin.in_short()),
+        _ => format!("{name} · not pinned"),
+    }
 }
 
 /// What a run's analysis is worth saying in a list: "qPCR · 6 cDNAs · 2 genes".

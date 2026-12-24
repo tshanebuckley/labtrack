@@ -1,17 +1,22 @@
 //! Settings: where the data is, the library, and tracking graphs in and out.
 
+use crate::form::{pick, value};
 use crate::look::faint;
 use crate::sheet::Ask;
 use crate::shell::{Screen, Shell, Studies};
 #[allow(unused_imports)]
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme, Sizable,
+    ActiveTheme, Disableable, Sizable,
     button::{Button, ButtonVariants},
+    input::Input,
     scroll::ScrollableElement,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use labdomain::github::Role;
 use labtrack_core::store::Bundle;
+use labtrack_core::sync;
 use uuid::Uuid;
 
 impl Shell {
@@ -54,6 +59,8 @@ impl Shell {
     }
 
     pub fn settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        // Built first: it reads the library and the repositories, which the rest of this borrows.
+        let analyses = self.analyses_settings(cx);
         let part = |name: &str| div().flex().flex_col().gap_2().pb_5().child(div().font_semibold().child(name.to_string()));
         let lib = &self.lib;
         let names = |l: Vec<&String>| l.into_iter().cloned().collect::<Vec<_>>().join(", ");
@@ -171,8 +178,147 @@ impl Shell {
                                     .child(Button::new("import").small().outline().label("Import a file…").on_click(cx.listener(|this, _, window, cx| this.import_graphs(window, cx)))),
                             ),
                     )
+                    .child(part("Analyses").child(analyses))
                     .child(part("About").child(line("labtrack", env!("CARGO_PKG_VERSION").into()))),
             )
             .into_any_element()
+    }
+}
+
+impl Shell {
+    /// The analyses installed, what each is pinned to, and what can be put in or moved on.
+    fn analyses_settings(&mut self, cx: &mut Context<Self>) -> Div {
+        let faint_text = |t: String| faint(cx).text_sm().child(t);
+        let installed: Vec<Div> = self
+            .work
+            .plugins
+            .all
+            .iter()
+            .map(|p| {
+                let (id, name) = (p.id.clone(), p.name.clone());
+                let pin = p.pin.clone().unwrap_or_default();
+                let newer = self.github.newer.iter().find(|n| n.id == id).cloned();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .py_1()
+                    .child(div().w(px(150.)).flex_none().text_sm().child(format!("{name} v{}", p.version)))
+                    .child(div().flex_1().min_w_0().text_xs().text_color(cx.theme().muted_foreground).child(pin.in_short()))
+                    .when_some(newer.clone(), |d, n| {
+                        d.child(
+                            Button::new(SharedString::from(format!("update-{id}")))
+                                .small()
+                                .primary()
+                                .label(format!("Move up to {}", n.commit.chars().take(7).collect::<String>()))
+                                .tooltip("Installs it; what was worked out before keeps the one it was worked out with")
+                                .on_click(cx.listener({
+                                    let n = n.clone();
+                                    move |this, _, window, cx| this.move_plugin_up(&n, window, cx)
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new(SharedString::from(format!("remove-{id}")))
+                            .small()
+                            .ghost()
+                            .label("Take out")
+                            .on_click(cx.listener(move |this, _, window, cx| this.take_plugin_out(&id, window, cx))),
+                    )
+            })
+            .collect();
+        let offered: Vec<Div> = labtrack_core::plugin::carried(&self.folder.join("library"))
+            .into_iter()
+            .filter(|o| o.installed.is_none())
+            .map(|o| {
+                let id = o.id.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .py_1()
+                    .child(div().w(px(150.)).flex_none().text_sm().child(format!("{} v{}", o.name, o.version)))
+                    .child(div().flex_1().min_w_0().text_xs().text_color(cx.theme().muted_foreground).child(o.description.clone()))
+                    .child(
+                        Button::new(SharedString::from(format!("install-{id}")))
+                            .small()
+                            .outline()
+                            .label("Put it in")
+                            .on_click(cx.listener(move |this, _, window, cx| this.put_plugin_in(&id, window, cx))),
+                    )
+            })
+            .collect();
+        let modules: Vec<String> = sync::repos(&self.store).into_iter().filter(|r| r.role == Role::Modules).map(|r| r.name).collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(faint_text(
+                "Every analysis is pinned to one commit, so a number in a paper can be traced to exactly what worked it out. \
+                 A newer one is never installed by itself, and what was worked out before keeps the one it was worked out with."
+                    .into(),
+            ))
+            .children(installed)
+            .when(self.work.plugins.all.is_empty(), |d| d.child(faint_text("None installed yet.".into())))
+            .children(
+                self.work
+                    .plugins
+                    .problems
+                    .iter()
+                    .map(|p| div().px_3().py_2().rounded_md().bg(rgb(0xFDECEA)).text_color(rgb(0x9B1C1C)).text_sm().child(p.clone())),
+            )
+            .when(!offered.is_empty(), |d| {
+                d.child(div().pt_2().text_sm().font_weight(FontWeight::MEDIUM).child("Carried by labtrack, not put in")).children(offered)
+            })
+            .when(!modules.is_empty(), |d| {
+                d.child(div().pt_2().text_sm().font_weight(FontWeight::MEDIUM).child("From a repository")).child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(div().w(px(190.)).child(pick("add-repo", &self.adding.repo, modules.clone(), false)))
+                        .child(div().w(px(220.)).child(Input::new(&self.adding.path).id("add-path")))
+                        .child(div().w(px(170.)).child(Input::new(&self.adding.commit).id("add-commit"))),
+                )
+            })
+            .child(
+                div()
+                    .pt_2()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Button::new("check-plugins")
+                            .small()
+                            .outline()
+                            .label("Check for newer")
+                            .disabled(modules.is_empty())
+                            .tooltip(match modules.is_empty() {
+                                true => "Add a module repository under GitHub first",
+                                false => "Asks the module repositories; installs nothing",
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| this.check_plugins(window, cx))),
+                    )
+                    .child(
+                        Button::new("add-plugin")
+                            .small()
+                            .outline()
+                            .label("Add that one")
+                            .disabled(modules.is_empty())
+                            .tooltip("Takes it at the commit named, or at the newest where none is")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let (repo, path, commit) =
+                                    (value(&this.adding.repo, cx), value(&this.adding.path, cx), value(&this.adding.commit, cx));
+                                let commit = (!commit.trim().is_empty()).then_some(commit);
+                                if repo.trim().is_empty() || path.trim().is_empty() {
+                                    return this.warn("Say which repository, and which folder in it", window, cx);
+                                }
+                                this.add_plugin(repo.trim(), path.trim(), commit.as_deref(), window, cx);
+                            })),
+                    )
+                    .when(modules.is_empty(), |d| {
+                        d.child(faint_text("A module repository under GitHub is where analyses come from.".into()))
+                    })
+                    .when_some(self.github.checked.clone(), |d, said| d.child(faint_text(said))),
+            )
     }
 }

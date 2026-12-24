@@ -58,7 +58,7 @@ fn open(folder: &Path, demo: bool) -> labtrack_core::Result<(Store, Library)> {
         for unit in demo::units() {
             lib.save_unit(&folder.join("library"), unit)?;
         }
-        demo::fill(&mut store, &lib)?;
+        demo::fill(&mut store, &lib, &folder.join("library"))?;
         store.set("initials", "SB")?;
     }
     Ok((store, lib))

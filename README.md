@@ -93,12 +93,28 @@ and what was typed is what is recorded.
 
 There are files to try it on in [`examples/`](examples/), which are the ones the demo uses.
 
-### Adding an analysis
+### Where analyses come from, and which one worked a result out
 
 An analysis is a WebAssembly module and a YAML declaration in `library/plugins/<id>/` — `plugin.yaml` says what the kinds of
 cell are and what to ask about each, `analysis.wasm` does the arithmetic. labtrack draws the tables and charts it gives back.
-A lab's own go beside the two built in and need no new labtrack; the two here are built from [`plugins/`](plugins/) with
-`plugins/build.sh`.
+The three in [`plugins/`](plugins/) are built with `plugins/build.sh`.
+
+**Every one is pinned to a commit.** Beside each is a `pin.yaml` naming the repository, the commit and the folder it came
+from, with git's own hash of the module. labtrack checks that hash when it loads: a module that isn't the one the pin was
+made for is not run. A branch is never followed, because a branch moves and a number in a paper must not.
+
+Nothing is built into labtrack as a live analysis. It *carries* its three, and offers them the first time you open
+**Analyses**: tick the ones you want and leave out the rest. Installing one writes it into your library, pinned to the
+labtrack commit it was built from. A build whose analyses were not committed says so rather than naming a commit the module
+doesn't match.
+
+Others come from a module repository on GitHub, under **Settings > Analyses**: give the repository and the folder in it, and
+a commit if you want a particular one. *Check for newer* asks those repositories and installs nothing; where a graph is on
+automatic labtrack asks by itself every few hours, and still waits to be told before it installs anything.
+
+**A result says what worked it out.** Every recorded analysis carries the pin it was run with. Install a newer one and
+labtrack says so on the old result — and working it out again records a second entry beside the first, which is left exactly
+as it was. Taking an analysis out leaves its results readable: the run stays listed, and says which analysis is missing.
 
 ## Build and run
 

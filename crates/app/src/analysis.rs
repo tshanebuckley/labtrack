@@ -14,6 +14,7 @@ use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
+    checkbox::Checkbox,
     input::{Input, InputState},
     scroll::ScrollableElement,
     slider::{Slider, SliderEvent, SliderState, SliderValue},
@@ -72,6 +73,10 @@ pub struct Work {
     pub cell_box: Entity<InputState>,
     /// Enter was pressed in a well: move on at the next draw, where there is a window to focus with.
     pub move_next: Option<bool>,
+    /// Which of the analyses labtrack carries are ticked to be put in, before any has been.
+    pub wanted: BTreeSet<String>,
+    /// What worked the shown answer out, and whether a newer analysis is installed than that.
+    pub ran_with: Option<(String, bool)>,
     /// The concentration asked for under a standard curve, and the two ways of asking for it.
     pub want: Option<f64>,
     pub slider: Option<Entity<SliderState>>,
@@ -107,6 +112,8 @@ impl Work {
             editing: None,
             cell_box: text_input("", "", window, cx),
             move_next: None,
+            wanted: BTreeSet::new(),
+            ran_with: None,
             want: None,
             slider: None,
             want_box: text_input("", "e.g. 500", window, cx),
@@ -137,7 +144,11 @@ impl Shell {
             .iter()
             .filter(|t| self.studies.has(t.completed.is_some()))
             .flat_map(|t| t.nodes.iter().map(move |n| (t, n)))
-            .filter(|(_, n)| n.class == Class::Sample && !self.work.plugins.for_kind(&n.kind).is_empty())
+            // A run whose analysis is no longer installed is still listed, because what it worked out is
+            // recorded and has to stay readable.
+            .filter(|(t, n)| {
+                n.class == Class::Sample && (!self.work.plugins.for_kind(&n.kind).is_empty() || !analysis::of_node(t, n.id).is_empty())
+            })
             .collect();
         out.sort_by(|a, b| b.1.created.date.cmp(&a.1.created.date).then(b.1.code.cmp(&a.1.code)));
         out
@@ -152,6 +163,7 @@ impl Shell {
         self.work.outcome = None;
         self.work.recorded = false;
         self.work.panels.clear();
+        self.work.ran_with = None;
         self.work.labels.clear();
         self.work.label_boxes.clear();
         let kind = self.store.track(track).and_then(|t| t.node(node)).map(|n| n.kind.clone()).unwrap_or_default();
@@ -166,6 +178,9 @@ impl Shell {
                 self.work.outcome = Some(a.outcome.clone());
                 self.work.recorded = true;
                 self.work.labels = a.labels.clone();
+                // What worked it out, and whether what is installed has moved on since.
+                let behind = self.work.plugins.get(&a.plugin).is_some_and(|now| analysis::is_behind(a, now));
+                self.work.ran_with = Some((analysis::worked_out_by(a), behind));
                 self.note_conditions(window, cx);
             }
             None => {
@@ -412,6 +427,8 @@ impl Shell {
         let job = analysis::job(&self.store, run, &sheet, &self.work.marks, &self.work.settings);
         match labtrack_core::plugin::run(&plugin, &job) {
             Ok(outcome) => {
+                self.work.ran_with =
+                    Some((format!("{} v{} · {}", plugin.name, plugin.version, plugin.pin.clone().unwrap_or_default().in_short()), false));
                 self.work.outcome = Some(outcome);
                 self.work.panels.clear();
                 self.note_conditions(window, cx);
@@ -486,6 +503,9 @@ impl Shell {
 
     /// The screen.
     pub fn analysis_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.work.plugins.all.is_empty() {
+            return self.offer_analyses(cx);
+        }
         let runs = self
             .runs()
             .iter()
@@ -552,6 +572,82 @@ impl Shell {
         div().flex().size_full().child(list).child(div().flex_1().min_h_0().overflow_y_scrollbar().child(main)).into_any_element()
     }
 
+    /// Nothing installed: what labtrack carries, each to be left in or out, and where others come from.
+    fn offer_analyses(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let carried = labtrack_core::plugin::carried(&self.folder.join("library"));
+        if self.work.wanted.is_empty() {
+            self.work.wanted = carried.iter().map(|o| o.id.clone()).collect();
+        }
+        let rows: Vec<Div> = carried
+            .iter()
+            .map(|o| {
+                let (id, on) = (o.id.clone(), self.work.wanted.contains(&o.id));
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_3()
+                    .p_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(Checkbox::new(SharedString::from(format!("want-{id}"))).checked(on).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if !this.work.wanted.remove(&id) {
+                                this.work.wanted.insert(id.clone());
+                            }
+                            cx.notify();
+                        },
+                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().font_weight(FontWeight::MEDIUM).child(SharedString::from(format!("{} v{}", o.name, o.version))))
+                            .child(faint(cx).text_size(px(12.)).child(SharedString::from(o.description.clone()))),
+                    )
+            })
+            .collect();
+        let wanted = self.work.wanted.len();
+        div()
+            .p_6()
+            .max_w(px(820.))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child("Analyses"))
+            .child(faint(cx).child(
+                "None are installed yet. labtrack carries these three; leave out any you don't want. Each is pinned to the commit it came from, and every result says which one worked it out.",
+            ))
+            .children(rows)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("install-wanted")
+                            .primary()
+                            .label(match wanted {
+                                0 => "Put none in".to_string(),
+                                1 => "Put 1 in".to_string(),
+                                n => format!("Put {n} in"),
+                            })
+                            .disabled(wanted == 0)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let wanted: Vec<String> = this.work.wanted.iter().cloned().collect();
+                                for id in wanted {
+                                    this.put_plugin_in(&id, window, cx);
+                                }
+                            })),
+                    )
+                    .child(faint(cx).text_size(px(12.)).child("Others go in under Settings, from a module repository on GitHub.")),
+            )
+            .into_any_element()
+    }
+
     fn analysis_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let plugin = self.work.plugin(&self.work.plugins).cloned();
         let (track, node) = self.work.run.unwrap();
@@ -615,6 +711,23 @@ impl Shell {
             .when_some(plugin.clone(), |d, p| {
                 d.child(div().max_w(px(860.)).child(faint(cx).text_size(px(12.)).child(SharedString::from(p.description.clone()))))
             });
+        // The analysis that worked this out isn't installed any more: what was recorded is still shown.
+        if plugin.is_none() && self.work.outcome.is_some() {
+            return div()
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(top)
+                .child(div().px_3().py_2().rounded_md().bg(rgb(0xFFF4E5)).text_size(px(12.)).text_color(rgb(0x8A5300)).child(
+                    SharedString::from(format!(
+                        "{} isn't installed here. This is what was recorded; put it back under Settings to work it out again.",
+                        self.work.ran_with.clone().map(|(s, _)| s).unwrap_or_else(|| "The analysis".into())
+                    )),
+                ))
+                .child(self.table(window, cx))
+                .child(self.results(window, cx));
+        }
         let body = match (self.work.sheet().is_some().then_some(()), plugin) {
             (Some(_), Some(p)) => div()
                 .flex()
@@ -960,6 +1073,21 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_3()
+            .when_some(self.work.ran_with.clone(), |d, (said, behind)| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(faint(cx).text_size(px(11.)).child(SharedString::from(format!("Worked out by {said}"))))
+                        .when(behind, |d| {
+                            d.child(div().px_2().py_1().rounded_md().bg(rgb(0xFFF4E5)).text_size(px(11.)).text_color(rgb(0x8A5300)).child(
+                                "A newer one is installed. Work it out again to use it; this entry keeps what it was worked out with.",
+                            ))
+                        }),
+                )
+            })
             .when(!out.figures.is_empty(), |d| d.child(div().flex().flex_wrap().gap_2().children(figures)))
             .children(out.problems.iter().map(|p| {
                 div()

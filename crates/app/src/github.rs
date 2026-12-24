@@ -18,6 +18,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use labdomain::data;
 use labdomain::github::{Error, Info, Repo, Role, token_page};
+use labtrack_core::event::When;
+use labtrack_core::plugin;
 use labtrack_core::state::Track;
 use labtrack_core::sync::{self, Clash, Keep, Known, Share};
 use std::collections::{BTreeMap, HashMap};
@@ -74,6 +76,28 @@ pub struct GitHub {
     pub clashes: Vec<Clash>,
     /// Files changed on both sides, by repository.
     both: HashMap<String, Vec<String>>,
+    /// Analyses whose repository has moved on since they were installed.
+    pub newer: Vec<labtrack_core::plugin::Newer>,
+    /// How the last look for newer analyses went, and when it was looked.
+    pub checked: Option<String>,
+    looked: Option<Instant>,
+}
+
+/// The three things needed to put an analysis in from a repository.
+pub struct Adding {
+    pub repo: Entity<InputState>,
+    pub path: Entity<InputState>,
+    pub commit: Entity<InputState>,
+}
+
+impl Adding {
+    pub fn new(window: &mut Window, cx: &mut App) -> Self {
+        Self {
+            repo: crate::form::text_input("", "owner/name", window, cx),
+            path: crate::form::text_input("", "the folder in it, e.g. plugins/qpcr", window, cx),
+            commit: crate::form::text_input("", "a commit; empty for the newest", window, cx),
+        }
+    }
 }
 
 impl GitHub {
@@ -116,6 +140,12 @@ impl Shell {
                     if let Some(repo) = this.due() {
                         this.exchange(&repo, &[], false, window, cx);
                     }
+                    // Now and then, whether any analysis has moved on. This only reads: nothing is ever
+                    // installed, or run, without being asked for.
+                    if this.due_a_look() {
+                        this.github.looked = Some(Instant::now());
+                        this.check_plugins(window, cx);
+                    }
                 });
                 if gone.is_err() {
                     return;
@@ -124,6 +154,18 @@ impl Shell {
         })
         .detach();
     }
+    /// Whether to look for newer analyses: only where something is on automatic, and not oftener than this.
+    fn due_a_look(&self) -> bool {
+        const HOW_OFTEN: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+        if self.github.busy.is_some() || !sync::shares(&self.store).values().any(|s| s.automatic) {
+            return false;
+        }
+        if sync::repos(&self.store).iter().all(|r| r.role != Role::Modules) {
+            return false;
+        }
+        self.github.looked.is_none_or(|at| at.elapsed() > HOW_OFTEN)
+    }
+
     fn due(&self) -> Option<String> {
         if self.github.busy.is_some() {
             return None;
@@ -810,5 +852,97 @@ impl Render for RepoForm {
             .when_some(self.error.clone(), |d, e| {
                 d.child(div().id("error").test_support().px_3().py_2().rounded_md().bg(rgb(0xFDECEA)).text_color(rgb(0x9B1C1C)).child(e))
             })
+    }
+}
+
+impl Shell {
+    /// Put in one of the analyses labtrack carries, pinned to the commit labtrack was built from.
+    pub fn put_plugin_in(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let library = self.folder.join("library");
+        match plugin::install_carried(&library, id, &When::now().date.to_string()) {
+            Ok(p) => {
+                self.reload_plugins(cx);
+                self.say(format!("{} is in", p.name), window, cx);
+            }
+            Err(e) => self.warn(e.to_string(), window, cx),
+        }
+    }
+
+    /// Take an analysis out. What it worked out stays recorded, pin and all.
+    pub fn take_plugin_out(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let library = self.folder.join("library");
+        match plugin::remove(&library, id) {
+            Ok(()) => {
+                self.reload_plugins(cx);
+                self.say("Taken out; what it worked out is still recorded", window, cx);
+            }
+            Err(e) => self.warn(e.to_string(), window, cx),
+        }
+    }
+
+    /// Install the newer one a repository has. The analyses already recorded keep the pin they were run with.
+    pub fn move_plugin_up(&mut self, newer: &plugin::Newer, window: &mut Window, cx: &mut Context<Self>) {
+        let repo = match self.repo(&newer.pin.repo) {
+            Ok(r) => r,
+            Err(e) => return self.warn(e, window, cx),
+        };
+        let library = self.folder.join("library");
+        let day = When::now().date.to_string();
+        match plugin::install_from(&library, &repo, &newer.pin.path, Some(&newer.commit), &day) {
+            Ok(p) => {
+                let id = newer.id.clone();
+                self.github.newer.retain(|n| n.id != id);
+                self.reload_plugins(cx);
+                let was = newer.pin.short();
+                self.say(format!("{} is now at {} (was {was})", p.name, &newer.commit[..7.min(newer.commit.len())]), window, cx);
+            }
+            Err(e) => self.warn(e.to_string(), window, cx),
+        }
+    }
+
+    /// Install an analysis from a module repository.
+    pub fn add_plugin(&mut self, repo: &str, path: &str, commit: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let got = match self.repo(repo) {
+            Ok(r) => plugin::install_from(&self.folder.join("library"), &r, path, commit, &When::now().date.to_string()),
+            Err(e) => return self.warn(e, window, cx),
+        };
+        match got {
+            Ok(p) => {
+                self.reload_plugins(cx);
+                let pin = p.pin.clone().unwrap_or_default();
+                self.say(format!("{} is in, at {}", p.name, pin.short()), window, cx);
+            }
+            Err(e) => self.warn(e.to_string(), window, cx),
+        }
+    }
+
+    /// Ask the module repositories whether any installed analysis has moved on. Reads only; installs nothing.
+    pub fn check_plugins(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let modules: Vec<String> = sync::repos(&self.store).into_iter().filter(|r| r.role == Role::Modules).map(|r| r.name).collect();
+        let (mut newer, mut problems) = (vec![], vec![]);
+        for name in &modules {
+            match self.repo(name) {
+                Ok(repo) => {
+                    let (found, said) = plugin::look_for_newer(&self.work.plugins, &repo);
+                    newer.extend(found);
+                    problems.extend(said);
+                }
+                Err(e) => problems.push(e),
+            }
+        }
+        self.github.checked = Some(match (newer.len(), problems.is_empty()) {
+            (0, true) => "Every analysis is at the newest commit of its repository.".into(),
+            (0, false) => problems.join("; "),
+            (n, true) => format!("{n} to move up."),
+            (n, false) => format!("{n} to move up; {}", problems.join("; ")),
+        });
+        self.github.newer = newer;
+        cx.notify();
+    }
+
+    /// Read the installed analyses again after one went in or out.
+    pub fn reload_plugins(&mut self, cx: &mut Context<Self>) {
+        self.work.plugins = std::rc::Rc::new(plugin::Plugins::load(&self.folder.join("library")));
+        cx.notify();
     }
 }

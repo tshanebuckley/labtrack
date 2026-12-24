@@ -30,7 +30,7 @@ impl<'a> Bench<'a> {
         let mut store = Store::open(&folder.path().join("t.db")).unwrap();
         store.set("initials", "SB").unwrap();
         if demo {
-            labtrack_core::demo::fill(&mut store, &lib).unwrap();
+            labtrack_core::demo::fill(&mut store, &lib, &folder.path().join("library")).unwrap();
         }
         store.settle(&mut lib).unwrap();
         cx.update(|cx| {
@@ -937,4 +937,96 @@ fn a_condition_can_be_renamed_on_the_figure(cx: &mut TestAppContext) {
     assert_eq!(kept.get(&long).map(String::as_str), Some("ACV"));
     b.click(gpui_kit::SharedString::from(format!("unname-{long}")));
     assert_eq!(b.read(|s| s.work.labels.get(&long).cloned()), None, "back to what the condition says");
+}
+
+/// A result says what worked it out, and keeps saying it when a newer analysis is installed.
+#[gpui_kit::test]
+fn an_analysis_keeps_the_pin_it_was_worked_out_with(cx: &mut TestAppContext) {
+    use labtrack_core::plugin::{self, Pin};
+    let mut b = Bench::tall(cx, true);
+    b.click("nav-analysis");
+    // The demo installed what labtrack carries, each pinned to the commit labtrack was built from.
+    let pins = b.read(|s| s.work.plugins.all.iter().map(|p| p.pin.clone().unwrap_or_default()).collect::<Vec<_>>());
+    assert_eq!(pins.len(), 3);
+    assert!(pins.iter().all(|p| p.repo == plugin::HOME && p.carried && !p.hash.is_empty()), "{pins:?}");
+
+    let code = b.read(|s| {
+        s.store.tracks().iter().flat_map(|t| t.nodes.iter()).find(|n| n.kind == "qpcr_run" && !n.planned).map(|n| n.code.clone()).unwrap()
+    });
+    b.click(gpui_kit::SharedString::from(format!("run-{code}")));
+    // What was recorded says which analysis worked it out, down to the commit.
+    let pin = b
+        .read(|s| {
+            let (t, n) = s.work.run.unwrap();
+            labtrack_core::analysis::of_node(s.store.track(t).unwrap(), n).last().and_then(|(_, a)| a.pin.clone())
+        })
+        .expect("a pin");
+    assert_eq!(pin.repo, plugin::HOME);
+    assert_eq!(pin.hash, b.read(|s| s.work.plugins.get("qpcr").unwrap().pin.clone().unwrap().hash));
+    let (said, behind) = b.read(|s| s.work.ran_with.clone()).unwrap();
+    assert!(said.starts_with("qPCR v1") && said.contains(&pin.short()), "{said}");
+    assert!(!behind, "it is the one that is installed");
+
+    // A newer one goes in. The entry is untouched, and labtrack says the two are not the same.
+    let library = b.read(|s| s.folder.join("library"));
+    let (yaml, wasm) = b.read(|s| {
+        let p = s.work.plugins.get("qpcr").unwrap();
+        (std::fs::read_to_string(std::path::Path::new(&p.folder).join("plugin.yaml")).unwrap(), p.wasm.clone())
+    });
+    let moved = Pin {
+        repo: plugin::HOME.into(),
+        commit: "b7e4d10ff00ba5eca11ab1ec0ffee00dd15ea5e0".into(),
+        path: "library/plugins/qpcr".into(),
+        ..Default::default()
+    };
+    plugin::install(&library, "qpcr", &yaml, &wasm, moved.clone()).unwrap();
+    b.run(|_, _| ());
+    let shell = b.shell.clone();
+    b.cx.update(|cx| shell.update(cx, |s, cx| s.reload_plugins(cx)));
+    b.click(gpui_kit::SharedString::from(format!("run-{code}")));
+    let (said, behind) = b.read(|s| s.work.ran_with.clone()).unwrap();
+    assert!(behind, "the installed one has moved on");
+    assert!(said.contains(&pin.short()), "it still says what worked it out: {said}");
+    let again = b.read(|s| {
+        let (t, n) = s.work.run.unwrap();
+        labtrack_core::analysis::of_node(s.store.track(t).unwrap(), n).last().map(|(_, a)| a.pin.clone()).unwrap()
+    });
+    assert_eq!(again, Some(pin.clone()), "the entry was not touched");
+
+    // Working it out again records a second entry, with the newer pin; the first one stays.
+    b.click("analysis-run");
+    b.click("analysis-keep");
+    let all = b.read(|s| {
+        let (t, n) = s.work.run.unwrap();
+        labtrack_core::analysis::of_node(s.store.track(t).unwrap(), n)
+            .iter()
+            .map(|(_, a)| a.pin.clone().unwrap_or_default().commit)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(all.len(), 2, "both are there");
+    assert_eq!(all[0], pin.commit, "the first keeps what it was worked out with");
+    assert_eq!(all[1], moved.commit, "the second says the newer one");
+}
+
+/// Taking an analysis out leaves what it worked out exactly where it was.
+#[gpui_kit::test]
+fn taking_an_analysis_out_leaves_its_results(cx: &mut TestAppContext) {
+    let mut b = Bench::tall(cx, true);
+    b.click("nav-analysis");
+    let code =
+        b.read(|s| s.store.tracks().iter().flat_map(|t| t.nodes.iter()).find(|n| n.kind == "bca_run").map(|n| n.code.clone()).unwrap());
+    b.click("nav-settings");
+    b.click("remove-bca");
+    assert_eq!(b.read(|s| s.work.plugins.all.len()), 2);
+    b.click("nav-analysis");
+    b.click(gpui_kit::SharedString::from(format!("run-{code}")));
+    // The numbers are still there, and still say what worked them out.
+    let (said, behind) = b.read(|s| s.work.ran_with.clone()).unwrap();
+    assert!(said.starts_with("BCA protein assay v1"), "{said}");
+    assert!(!behind, "there is nothing newer to compare with");
+    assert!(b.read(|s| s.work.outcome.is_some()), "what it worked out is recorded, not worked out again");
+    // Put it back and it is the same one.
+    b.click("nav-settings");
+    b.click("install-bca");
+    assert_eq!(b.read(|s| s.work.plugins.all.len()), 3);
 }

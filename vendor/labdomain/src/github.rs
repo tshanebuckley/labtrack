@@ -93,6 +93,16 @@ pub struct Snapshot {
     pub files: BTreeMap<String, String>,
 }
 
+impl Snapshot {
+    /// The commit these files are of; empty for a repository with nothing in it.
+    pub fn head(&self) -> &str {
+        &self.head
+    }
+    pub fn branch(&self) -> &str {
+        &self.branch
+    }
+}
+
 /// A repository, and the token to reach it with.
 #[derive(Clone)]
 pub struct Repo {
@@ -272,6 +282,40 @@ impl Repo {
         }
     }
 
+    /// A file as it was at one commit, in bytes, so that a module or a picture comes through whole.
+    ///
+    /// GitHub gives a file's contents in base64; above a megabyte it gives none, and the blob is read instead.
+    pub fn file_at(&self, path: &str, at: &str) -> Result<Option<Vec<u8>>> {
+        let where_ = format!("/contents/{}?ref={}", encoded(path), encoded(at));
+        let found = match self.json("GET", &where_, None) {
+            Ok(v) => v,
+            Err(Error::Missing) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let content = found["content"].as_str().unwrap_or_default();
+        if !content.trim().is_empty() {
+            return Ok(Some(un_base64(content)));
+        }
+        let Some(sha) = found["sha"].as_str() else { return Ok(None) };
+        let blob = self.json("GET", &format!("/git/blobs/{}", encoded(sha)), None)?;
+        Ok(Some(un_base64(blob["content"].as_str().unwrap_or_default())))
+    }
+
+    /// The newest commit that changed anything under `path`, or of the repository where `path` is empty.
+    pub fn latest(&self, path: &str) -> Result<Option<String>> {
+        let where_ = match path.is_empty() {
+            true => "/commits?per_page=1".to_string(),
+            false => format!("/commits?path={}&per_page=1", encoded(path)),
+        };
+        let found = match self.json("GET", &where_, None) {
+            Ok(v) => v,
+            // An empty repository, or nothing of that name in it.
+            Err(Error::Missing | Error::Moved) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        Ok(found.as_array().and_then(|l| l.first()).and_then(|c| c["sha"].as_str()).map(String::from))
+    }
+
     /// Its files now.
     pub fn snapshot(&self) -> Result<Snapshot> {
         let info = self.json("GET", "", None)?;
@@ -383,15 +427,34 @@ fn parts(entries: Vec<Value>) -> Vec<Vec<Value>> {
 
 /// Git's hash of a file's contents: the same as GitHub's, so that files can be compared without reading them.
 pub fn hash(text: &str) -> String {
+    hash_bytes(text.as_bytes())
+}
+
+/// The same, for a file that isn't text (a WebAssembly module, a picture).
+pub fn hash_bytes(data: &[u8]) -> String {
     let mut h = sha1_smol::Sha1::new();
-    h.update(format!("blob {}\0", text.len()).as_bytes());
-    h.update(text.as_bytes());
+    h.update(format!("blob {}\0", data.len()).as_bytes());
+    h.update(data);
     h.digest().to_string()
 }
 
 fn encoded(path: &str) -> String {
     let one = |b: u8| if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") };
     path.bytes().map(one).collect()
+}
+
+/// Bytes from the base64 GitHub gives a file's contents in. Whitespace is skipped, as GitHub wraps the lines.
+pub fn un_base64(text: &str) -> Vec<u8> {
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let (mut out, mut bits, mut n) = (vec![], 0u32, 0);
+    for b in text.bytes().filter_map(|b| LETTERS.iter().position(|l| *l == b)) {
+        (bits, n) = (bits << 6 | b as u32, n + 6);
+        if n >= 8 {
+            n -= 8;
+            out.push((bits >> n) as u8);
+        }
+    }
+    out
 }
 
 fn base64(data: &[u8]) -> String {
@@ -413,6 +476,14 @@ mod tests {
     #[test]
     fn small_things() {
         assert_eq!(["", "a", "ab", "abc"].map(|s| base64(s.as_bytes())), ["", "YQ==", "YWI=", "YWJj"]);
+        // Base64 goes both ways, bytes and all: a module has to come back exactly as it went.
+        for text in ["", "a", "ab", "abc", "hello, world"] {
+            assert_eq!(un_base64(&base64(text.as_bytes())), text.as_bytes(), "{text}");
+        }
+        let module: Vec<u8> = (0u8..=255).chain([0, 97, 115, 109, 1, 0, 0, 0]).collect();
+        assert_eq!(un_base64(&base64(&module)), module, "every byte there is");
+        assert_eq!(un_base64("aGVs\nbG8K"), b"hello\n", "GitHub wraps the lines");
+        assert_eq!(hash_bytes(b"hello\n"), hash("hello\n"));
         assert_eq!(hash("hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a"); // (git hash-object)
         for typed in
             ["me/lab-data", " https://github.com/me/lab-data/ ", "github.com/me/lab-data.git", "https://github.com/me/lab-data/tree/main"]

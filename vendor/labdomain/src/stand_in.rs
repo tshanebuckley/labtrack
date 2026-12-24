@@ -131,7 +131,10 @@ fn answer(hub: &mut Hub, method: &str, url: &str, token: Option<String>, raw: bo
     if hub.offline {
         return say(503, "Service unavailable");
     }
-    let path = url.split('?').next().unwrap_or("").trim_start_matches("/repos/").to_string();
+    let (where_, query) = url.split_once('?').unwrap_or((url, ""));
+    let asked =
+        |name: &str| query.split('&').find_map(|p| p.strip_prefix(&format!("{name}=")).map(|v| v.replace("%2F", "/").replace("%2f", "/")));
+    let path = where_.trim_start_matches("/repos/").to_string();
     let parts: Vec<&str> = path.splitn(3, '/').collect();
     let (name, rest) = (parts[..parts.len().min(2)].join("/"), parts.get(2).copied().unwrap_or("").to_string());
     hub.log.push(format!("{method} /{}", rest.split('/').take(2).collect::<Vec<_>>().join("/")));
@@ -152,11 +155,47 @@ fn answer(hub: &mut Hub, method: &str, url: &str, token: Option<String>, raw: bo
     let ok = |v: Value| (200, v.to_string());
     match (method, parts.as_slice()) {
         ("GET", [""]) => ok(json!({ "full_name": name, "private": r.private, "default_branch": "main" })),
-        ("GET", ["contents", path @ ..]) => match r.files().get(&path.join("/")) {
-            Some(sha) if raw => (200, r.blobs[sha].clone()),
-            Some(sha) => ok(json!({ "sha": sha })),
-            None => say(404, "Not Found"),
-        },
+        ("GET", ["contents", path @ ..]) => {
+            let at = asked("ref");
+            let files = match at.as_deref() {
+                // At a commit of its own: the files as they were then.
+                Some(sha) if r.commits.contains_key(sha) => r.trees[&r.commits[sha].0].clone(),
+                Some(_) => return say(404, "Not Found"),
+                None => r.files(),
+            };
+            match files.get(&path.join("/")) {
+                Some(sha) if raw => (200, r.blobs[sha].clone()),
+                // As GitHub gives it: the contents in base64, which carries a module as well as a text.
+                Some(sha) => ok(json!({ "sha": sha, "encoding": "base64", "content": to_base64(r.blobs[sha].as_bytes()) })),
+                None => say(404, "Not Found"),
+            }
+        }
+        ("GET", ["commits"]) => {
+            let under = asked("path").unwrap_or_default();
+            let mut at = r.head.clone();
+            let mut newest: Option<String> = None;
+            // Back through the parents to the one that last changed anything under that path.
+            while let Some(sha) = at.clone() {
+                let (tree, parents) = r.commits[&sha].clone();
+                let parent = parents.first().cloned();
+                let of = |t: &Option<String>| -> BTreeMap<String, String> {
+                    t.as_ref().map(|p| r.trees[&r.commits[p].0].clone()).unwrap_or_default()
+                };
+                let (now, before) = (r.trees[&tree].clone(), of(&parent));
+                let touched = |files: &BTreeMap<String, String>| -> BTreeMap<String, String> {
+                    files.iter().filter(|(p, _)| under.is_empty() || p.starts_with(&under)).map(|(p, s)| (p.clone(), s.clone())).collect()
+                };
+                if touched(&now) != touched(&before) {
+                    newest = Some(sha);
+                    break;
+                }
+                at = parent;
+            }
+            match newest {
+                Some(sha) => ok(json!([{ "sha": sha }])),
+                None => ok(json!([])),
+            }
+        }
         ("PUT", ["contents", path @ ..]) => {
             r.put(&path.join("/"), &from_base64(&text(&body["content"])));
             (201, "{}".into())
@@ -198,14 +237,17 @@ fn answer(hub: &mut Hub, method: &str, url: &str, token: Option<String>, raw: bo
 }
 
 fn from_base64(s: &str) -> String {
-    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let (mut out, mut bits, mut n) = (vec![], 0u32, 0);
-    for b in s.bytes().filter_map(|b| LETTERS.iter().position(|l| *l == b)) {
-        (bits, n) = (bits << 6 | b as u32, n + 6);
-        if n >= 8 {
-            n -= 8;
-            out.push((bits >> n) as u8);
+    String::from_utf8_lossy(&crate::github::un_base64(s)).into_owned()
+}
+
+fn to_base64(data: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { LETTERS[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }

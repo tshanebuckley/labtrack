@@ -3,6 +3,7 @@ use labtrack_core::{demo, library::Library, query::*, store::Store};
 use std::time::Instant;
 
 fn main() -> labtrack_core::Result<()> {
+    let library = std::env::temp_dir().join("labtrack_bulk_library");
     let path = std::env::temp_dir().join("labtrack_bulk.db");
     let _ = std::fs::remove_file(&path);
     let mut lib = Library::built_in();
@@ -10,7 +11,7 @@ fn main() -> labtrack_core::Result<()> {
     let mut s = Store::open(&path)?;
     let t = Instant::now();
     for _ in 0..60 {
-        demo::fill(&mut s, &lib)?;
+        demo::fill(&mut s, &lib, &library)?;
     }
     let all = Filter { kinds: vec!["sample".into()], ..Default::default() };
     let n: usize = s.tracks().iter().map(|t| t.nodes.len()).sum();

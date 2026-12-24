@@ -1,6 +1,6 @@
 [package]
 name = "labdomain"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "What a lab's programs mean by a slide, a tube, a stain or a storage place, and how that fits in a QR code"
 license = "MIT"

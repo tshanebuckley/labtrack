@@ -225,7 +225,7 @@ fn what_cannot_be_is_refused_and_leaves_nothing() {
 #[test]
 fn reopening_gives_the_same_and_one_window_at_a_time() {
     let (tmp, mut s, lib) = open();
-    demo::fill(&mut s, &lib).unwrap();
+    demo::fill(&mut s, &lib, tmp.path()).unwrap();
     let before = report::csv(&report::rows(s.tracks())).unwrap();
     let path = tmp.path().join("labtrack.db");
     assert!(Store::open(&path).err().unwrap().to_string().contains("another labtrack window"));
@@ -243,7 +243,7 @@ fn reopening_gives_the_same_and_one_window_at_a_time() {
 fn some_or_all_graphs_go_to_another_database() {
     let (_a, mut a, lib) = open();
     let (_b, mut b, _) = open();
-    demo::fill(&mut a, &lib).unwrap();
+    demo::fill(&mut a, &lib, _a.path()).unwrap();
     let one = a.tracks()[1].id;
     let send = |a: &Store, ids: Option<&[Uuid]>| serde_json::from_str(&serde_json::to_string(&a.bundle(ids)).unwrap()).unwrap();
     let n = b.bring_in(send(&a, Some(&[one]))).unwrap();
@@ -265,7 +265,7 @@ fn some_or_all_graphs_go_to_another_database() {
 #[test]
 fn recap_gets_what_is_known() {
     let (_tmp, mut s, lib) = open();
-    demo::fill(&mut s, &lib).unwrap();
+    demo::fill(&mut s, &lib, _tmp.path()).unwrap();
     let find = |code: &str| s.tracks().iter().find_map(|t| Some((t, t.nodes.iter().find(|n| n.code == code)?))).unwrap();
     let get = |code: &str| -> Record {
         let (t, n) = find(code);
@@ -292,7 +292,7 @@ fn recap_gets_what_is_known() {
 #[test]
 fn a_coverslip_has_no_region_to_name() {
     let (_tmp, mut s, lib) = open();
-    demo::fill(&mut s, &lib).unwrap();
+    demo::fill(&mut s, &lib, _tmp.path()).unwrap();
     let find = |s: &Store, code: &str| s.tracks().iter().find_map(|t| Some((t.id, t.nodes.iter().find(|n| n.code == code)?.id))).unwrap();
     let one = |v: Value| rec(json!({"sections": [{"stains": [v]}]}));
     let good = json!({"target": "ICP8", "color": "Green"});
@@ -410,7 +410,7 @@ fn a_completed_study_keeps_its_samples() {
 #[test]
 fn studies_are_found_by_what_was_done() {
     let (_tmp, mut s, lib) = open();
-    demo::fill(&mut s, &lib).unwrap();
+    demo::fill(&mut s, &lib, _tmp.path()).unwrap();
     let found = |words: &[&str]| s.tracks().iter().filter(|t| report::is_about(t, words)).map(|t| t.name.as_str()).collect::<Vec<_>>();
     assert_eq!(found(&["prvabc59", "wtc-11"]), ["Zika virus pilot"]);
     assert_eq!(found(&["acyclovir"]).len(), 3, "the two studies and the plaque assay named for it");
@@ -422,7 +422,7 @@ fn studies_are_found_by_what_was_done() {
 #[test]
 fn labels_for_labelforge_hold_every_detail() {
     let (_tmp, mut s, lib) = open();
-    demo::fill(&mut s, &lib).unwrap();
+    demo::fill(&mut s, &lib, _tmp.path()).unwrap();
     let find = |codes: &[&str]| -> Vec<_> {
         codes.iter().map(|c| s.tracks().iter().find_map(|t| Some((t, t.nodes.iter().find(|n| n.code == *c)?))).unwrap()).collect()
     };
@@ -606,7 +606,7 @@ fn a_graph_keeps_its_template_until_it_is_moved() {
 fn everything_can_be_searched() {
     use labtrack_core::query::*;
     let (_tmp, mut s, lib) = open();
-    demo::fill(&mut s, &lib).unwrap();
+    demo::fill(&mut s, &lib, _tmp.path()).unwrap();
     let n = |f: Filter| in_words(&count(&find(&s, &f).unwrap()));
     let of = |kinds: &[&str]| Filter { kinds: kinds.iter().map(|k| k.to_string()).collect(), ..Default::default() };
     let having = |condition: &str, parts: &[(&str, Op, &str)]| Having {
@@ -668,7 +668,7 @@ fn tables_follow_the_entries_and_the_template_versions() {
     let (tmp, mut s, _) = open();
     let mut lib = Library::built_in();
     lib.storage = demo::units();
-    demo::fill(&mut s, &lib).unwrap();
+    demo::fill(&mut s, &lib, tmp.path()).unwrap();
     let path = tmp.path().join("labtrack.db");
     drop(s);
     let dump = |sql: &str| -> Vec<String> {

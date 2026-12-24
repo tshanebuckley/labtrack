@@ -1,8 +1,19 @@
 //! Analyses: what an analysis asks for, and running it.
 //!
-//! An analysis is a folder with `plugin.yaml` (what it is, what a person marks on the plate, its settings) and
-//! `analysis.wasm` (the arithmetic). The ones that come with labtrack are built into it; the lab's own go in
-//! `library/plugins/<id>/`. A new analysis needs no new labtrack.
+//! An analysis is a folder with `plugin.yaml` (what it is, what a person marks on the plate, its settings),
+//! `analysis.wasm` (the arithmetic) and `pin.yaml` (where it came from). They live in `library/plugins/<id>/`,
+//! and only what is there is run: nothing is built into labtrack as a live analysis. A new analysis needs no new
+//! labtrack.
+//!
+//! **Every analysis is pinned to one commit.** A pin names a repository, a commit and the folder in it, and
+//! carries git's own hash of the module, so a file that changed under labtrack's feet is noticed without the
+//! network. A branch is never followed: a branch moves, and a number in a paper must not. When the repository
+//! has moved on, labtrack says so and installs the newer one on a click; what was worked out before keeps the
+//! pin it was worked out with, for ever.
+//!
+//! The three analyses labtrack is built with are carried as an installer\'s payload, not as live analyses: they
+//! are offered on first use, each can be left out, and installing one writes it into the library with a pin to
+//! the labtrack commit it was built from.
 //!
 //! The module runs in WebAssembly with nothing but the job it is given: no files, no network, no clock, and it is
 //! stopped if it runs too long. So an analysis from elsewhere can be read, and run, without trusting it.
@@ -13,7 +24,7 @@ pub use labtrack_plugin_api::{Bar, Chart, Condition as Was, Curve, Dot, Figure, 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-macro_rules! built_in {
+macro_rules! carried {
     ($($id:literal),+) => {
         &[$((
             $id,
@@ -22,8 +33,16 @@ macro_rules! built_in {
         ),)+]
     };
 }
-type BuiltIn = (&'static str, &'static str, &'static [u8]);
-const BUILT_IN: &[BuiltIn] = built_in!["qpcr", "bca", "plaque"];
+type Carried = (&'static str, &'static str, &'static [u8]);
+/// What the installer can put in, in the order it offers them. None of these is live until it is installed.
+const CARRIED: &[Carried] = carried!["qpcr", "bca", "plaque"];
+
+/// The repository the analyses labtrack carries were taken from.
+pub const HOME: &str = "tshanebuckley/labtrack";
+/// The commit labtrack was built from; empty where it was built outside a git working copy.
+pub const BUILT_AT: &str = env!("LABTRACK_COMMIT");
+/// Whether the analyses it carries had uncommitted changes when it was built.
+pub const BUILT_CHANGED: bool = matches!(env!("LABTRACK_CHANGED").as_bytes(), b"true");
 
 /// How long an analysis may run, in steps of WebAssembly (about a second on a slow computer).
 const STEPS: u64 = 400_000_000;
@@ -49,9 +68,55 @@ pub struct Plugin {
     pub settings: Vec<Field>,
     #[serde(skip)]
     pub wasm: Vec<u8>,
-    /// Where it came from: empty for the ones built in.
+    /// The folder it was read from.
     #[serde(skip)]
     pub folder: String,
+    /// Which one this is: the commit it was taken at. None only for one put there by hand.
+    #[serde(skip)]
+    pub pin: Option<Pin>,
+}
+
+/// Where an analysis came from, and exactly which one it is (`pin.yaml`).
+///
+/// It is recorded with every analysis that is run, so a result says what worked it out, down to the commit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Pin {
+    /// "owner/name" on GitHub.
+    pub repo: String,
+    /// The commit it was taken at. Never a branch.
+    pub commit: String,
+    /// The folder in that repository.
+    pub path: String,
+    /// Git\'s hash of `analysis.wasm`, which is the hash GitHub gives the same file.
+    pub hash: String,
+    /// The version in its `plugin.yaml` when it was installed.
+    pub version: u32,
+    /// When it was installed here.
+    pub installed: String,
+    /// Set where it was installed from what labtrack carries, rather than fetched.
+    pub carried: bool,
+    /// The analyses had changes that were not committed when labtrack was built, so the commit names a tree the
+    /// module doesn't match. It still runs; it just can't be traced to the commit.
+    pub changed: bool,
+}
+
+impl Pin {
+    /// Short enough to read, long enough to find: the first seven of the commit, as git writes it.
+    pub fn short(&self) -> String {
+        self.commit.chars().take(7).collect()
+    }
+
+    /// What to say it is, in a line.
+    pub fn in_short(&self) -> String {
+        match (self.commit.is_empty(), self.carried) {
+            (true, true) => "came with labtrack, which was built outside a git working copy".into(),
+            (true, false) => "put there by hand".into(),
+            (false, true) if self.changed => format!("{} · {} with changes · came with labtrack", self.repo, self.short()),
+            (false, true) => format!("{} · {} · came with labtrack", self.repo, self.short()),
+            (false, false) => format!("{} · {}", self.repo, self.short()),
+        }
+    }
 }
 
 /// What a marked cell is: a Ct, a standard, a blank.
@@ -161,16 +226,10 @@ impl Plugins {
         self.all.iter().filter(|p| p.analyses(kind)).collect()
     }
 
-    /// The built-in analyses, and the lab's own from `<library>/plugins`. One of the lab's with a built-in's id
-    /// takes its place.
+    /// What is installed, from `<library>/plugins`. Nothing else is run: an analysis labtrack carries is live
+    /// only once it has been installed, which is what gives it a pin.
     pub fn load(library: &Path) -> Plugins {
         let mut out = Plugins::default();
-        for (id, yaml, wasm) in BUILT_IN {
-            match read(yaml, wasm.to_vec(), String::new()) {
-                Ok(p) => out.all.push(p),
-                Err(e) => panic!("built-in analysis {id}: {e}"),
-            }
-        }
         let folder = library.join("plugins");
         let Ok(entries) = std::fs::read_dir(&folder) else { return out };
         let mut folders: Vec<_> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
@@ -180,7 +239,16 @@ impl Plugins {
             let read_both = || -> std::result::Result<Plugin, String> {
                 let yaml = std::fs::read_to_string(dir.join("plugin.yaml")).map_err(|e| e.to_string())?;
                 let wasm = std::fs::read(dir.join("analysis.wasm")).map_err(|e| e.to_string())?;
-                read(&yaml, wasm, dir.to_string_lossy().to_string())
+                let mut p = read(&yaml, wasm, dir.to_string_lossy().to_string())?;
+                p.pin = std::fs::read_to_string(dir.join("pin.yaml")).ok().and_then(|t| serde_saphyr::from_str(&t).ok());
+                // A module that isn't the one the pin was made for: someone changed the file under labtrack.
+                if let Some(pin) = &p.pin
+                    && !pin.hash.is_empty()
+                    && pin.hash != labdomain::github::hash_bytes(&p.wasm)
+                {
+                    return Err("analysis.wasm is not the one it is pinned to; install it again".into());
+                }
+                Ok(p)
             };
             match read_both() {
                 Ok(p) => {
@@ -262,4 +330,156 @@ pub fn read_folder(dir: &Path) -> Result<Plugin> {
         Ok(p) => Ok(p),
         Err(e) => refuse!("{}: {e}", dir.display()),
     }
+}
+
+/// One of the analyses labtrack carries, as the installer offers it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Offered {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub version: u32,
+    /// Installed here already, and whether it is the same one labtrack carries.
+    pub installed: Option<Pin>,
+}
+
+/// What labtrack carries, in the order to offer it, saying which are installed already.
+pub fn carried(library: &Path) -> Vec<Offered> {
+    let have = Plugins::load(library);
+    CARRIED
+        .iter()
+        .filter_map(|(id, yaml, wasm)| {
+            let p = read(yaml, wasm.to_vec(), String::new()).ok()?;
+            Some(Offered {
+                id: (*id).into(),
+                name: p.name,
+                description: p.description,
+                version: p.version,
+                installed: have.get(id).map(|o| o.pin.clone().unwrap_or_default()),
+            })
+        })
+        .collect()
+}
+
+/// Put one of the analyses labtrack carries into the library, pinned to the commit labtrack was built from.
+pub fn install_carried(library: &Path, id: &str, day: &str) -> Result<Plugin> {
+    let Some((_, yaml, wasm)) = CARRIED.iter().find(|(c, _, _)| *c == id) else {
+        refuse!("labtrack doesn't carry an analysis called {id}");
+    };
+    let pin = Pin {
+        repo: HOME.into(),
+        commit: BUILT_AT.into(),
+        path: format!("library/plugins/{id}"),
+        hash: labdomain::github::hash_bytes(wasm),
+        version: 0,
+        installed: day.into(),
+        carried: true,
+        changed: BUILT_CHANGED,
+    };
+    install(library, id, yaml, wasm, pin)
+}
+
+/// Write an analysis into the library with its pin, replacing whatever was there under that id.
+///
+/// It is read back before it is kept, so a module that isn't one never becomes an installed analysis.
+pub fn install(library: &Path, id: &str, yaml: &str, wasm: &[u8], pin: Pin) -> Result<Plugin> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        refuse!("{id:?} isn't a name an analysis can have");
+    }
+    let mut plugin = read(yaml, wasm.to_vec(), String::new()).map_err(|e| crate::Error::Rule(format!("{id}: {e}")))?;
+    if plugin.id != id {
+        refuse!("that folder holds {}, not {id}", plugin.id);
+    }
+    let mut pin = Pin { hash: labdomain::github::hash_bytes(wasm), version: plugin.version, ..pin };
+    if pin.repo.is_empty() {
+        pin.commit = String::new();
+    }
+    let dir = library.join("plugins").join(id);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("plugin.yaml"), yaml)?;
+    std::fs::write(dir.join("analysis.wasm"), wasm)?;
+    std::fs::write(dir.join("pin.yaml"), serde_saphyr::to_string(&pin).map_err(|e| crate::Error::Rule(e.to_string()))?)?;
+    (plugin.folder, plugin.pin) = (dir.to_string_lossy().to_string(), Some(pin));
+    Ok(plugin)
+}
+
+/// Take an analysis out of the library. What it worked out stays recorded, pin and all.
+pub fn remove(library: &Path, id: &str) -> Result<()> {
+    let dir = library.join("plugins").join(id);
+    if !dir.join("plugin.yaml").exists() {
+        refuse!("{id} isn't installed");
+    }
+    for file in ["plugin.yaml", "analysis.wasm", "pin.yaml"] {
+        let _ = std::fs::remove_file(dir.join(file));
+    }
+    // Only if nothing else of the lab's is in there.
+    let _ = std::fs::remove_dir(&dir);
+    Ok(())
+}
+
+/// An analysis in a repository, at one commit: its declaration and its module.
+pub fn fetch(repo: &labdomain::github::Repo, path: &str, commit: &str) -> Result<(String, Vec<u8>)> {
+    let said = |e: labdomain::github::Error| crate::Error::Rule(e.to_string());
+    let path = path.trim_matches('/');
+    let Some(yaml) = repo.file_at(&format!("{path}/plugin.yaml"), commit).map_err(said)? else {
+        refuse!("{}/{path} has no plugin.yaml at {}", repo.name, short(commit));
+    };
+    let Some(wasm) = repo.file_at(&format!("{path}/analysis.wasm"), commit).map_err(said)? else {
+        refuse!("{}/{path} has no analysis.wasm at {}", repo.name, short(commit));
+    };
+    let Ok(yaml) = String::from_utf8(yaml) else { refuse!("{path}/plugin.yaml isn't text") };
+    Ok((yaml, wasm))
+}
+
+/// The newest commit that changed an analysis's folder in a repository.
+pub fn newest(repo: &labdomain::github::Repo, path: &str) -> Result<Option<String>> {
+    repo.latest(path.trim_matches('/')).map_err(|e| crate::Error::Rule(e.to_string()))
+}
+
+/// Install an analysis from a repository, at the commit asked for, or at the newest where none is.
+pub fn install_from(library: &Path, repo: &labdomain::github::Repo, path: &str, commit: Option<&str>, day: &str) -> Result<Plugin> {
+    let commit = match commit {
+        Some(c) if !c.trim().is_empty() => c.trim().to_string(),
+        _ => match newest(repo, path)? {
+            Some(c) => c,
+            None => refuse!("{} has nothing in {}", repo.name, path),
+        },
+    };
+    let (yaml, wasm) = fetch(repo, path, &commit)?;
+    let id = serde_saphyr::from_str::<Plugin>(yaml.trim_start_matches('\u{feff}'))
+        .map_err(|e| crate::Error::Rule(format!("{path}/plugin.yaml: {e}")))?
+        .id;
+    let pin = Pin { repo: repo.name.clone(), commit, path: path.trim_matches('/').into(), installed: day.into(), ..Default::default() };
+    install(library, &id, &yaml, &wasm, pin)
+}
+
+/// What is newer than what is installed: the analysis, the commit it is pinned to, and the one in the repository.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Newer {
+    pub id: String,
+    pub name: String,
+    pub pin: Pin,
+    pub commit: String,
+}
+
+/// Ask a repository whether any of the analyses pinned to it have moved on. Reads only.
+pub fn look_for_newer(plugins: &Plugins, repo: &labdomain::github::Repo) -> (Vec<Newer>, Vec<String>) {
+    let (mut newer, mut problems) = (vec![], vec![]);
+    for p in &plugins.all {
+        let Some(pin) = p.pin.clone().filter(|pin| pin.repo.eq_ignore_ascii_case(&repo.name) && !pin.path.is_empty()) else {
+            continue;
+        };
+        match newest(repo, &pin.path) {
+            Ok(Some(commit)) if commit != pin.commit => {
+                newer.push(Newer { id: p.id.clone(), name: p.name.clone(), pin, commit });
+            }
+            Ok(_) => {}
+            Err(e) => problems.push(format!("{}: {e}", p.name)),
+        }
+    }
+    (newer, problems)
+}
+
+fn short(commit: &str) -> String {
+    commit.chars().take(7).collect()
 }

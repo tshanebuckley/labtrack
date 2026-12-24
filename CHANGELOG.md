@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.1
+
+- **What labtrack carries is read off disk when it is built.** `build.rs` walks `library/modules/` and writes the table
+  itself, where before it was typed out by hand: a file added to a module and forgotten shipped a module that was quietly
+  incomplete, and incomplete in a way the pin could not catch, because the pin is made from that table. A module folder
+  with no `module.yaml` now stops the build instead of shipping.
+
 ## 0.10.0
 
 - **Everything a graph is made of is a module now**, not just the analyses. A module is a folder of related files that belong

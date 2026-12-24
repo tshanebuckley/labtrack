@@ -93,7 +93,9 @@ and the analysis that works its plate out live together in one folder under `lib
 (`module::Pin`: repository, commit, path and git's own hash of every file) and moved up as one piece. `core` holds the
 vocabulary; `qpcr`, `bca` and `plaque` each hold their run, their template and their analysis, and declare `needs: [core]`.
 `Library::load` reads the installed modules first and the lab's own loose folders after, so a lab's file can replace a
-module's and no upgrade can overwrite it. `Action::TrackStarted` records the commit of every module installed at the time, so
+module's and no upgrade can overwrite it. What labtrack carries is read off disk by `crates/core/build.rs`, which writes
+`carried.rs` from the folders under `library/modules/`: a file added to a module is carried without a list to remember,
+and a module folder without a `module.yaml` stops the build rather than shipping. `Action::TrackStarted` records the commit of every module installed at the time, so
 a node traces to the definitions it was made under.
 
 **An analysis is a plugin, and its answer is an entry.** An analysis is a WebAssembly module with a YAML declaration

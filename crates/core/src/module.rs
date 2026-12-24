@@ -18,22 +18,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-macro_rules! carried {
-    ($($id:literal: $($file:literal),+ ;)+) => {
-        &[$((
-            $id,
-            &[$(($file, include_bytes!(concat!("../../../library/modules/", $id, "/", $file)) as &'static [u8]),)+],
-        ),)+]
-    };
-}
 /// What labtrack carries: every file of every module it was built with.
 type Payload = (&'static str, &'static [(&'static str, &'static [u8])]);
-const CARRIED: &[Payload] = carried! {
-    "bca": "analysis.wasm", "graphs/bca@1.yaml", "module.yaml", "plugin.yaml", "samples/bca_run.yaml";
-    "core": "conditions/agent.json", "conditions/antibody_stain.json", "conditions/cell_line.json", "conditions/cell_type.json", "conditions/medium.json", "conditions/organoid_type.json", "conditions/panel.json", "conditions/section.json", "conditions/treatment.json", "conditions/virus_infection.json", "graphs/culture@1.yaml", "graphs/culture@2.yaml", "graphs/culture@3.yaml", "graphs/organoid@1.yaml", "graphs/organoid@2.yaml", "graphs/organoid@3.yaml", "module.yaml", "samples/cdna.yaml", "samples/coverslip.yaml", "samples/fixed_organoids.yaml", "samples/frozen_vial.yaml", "samples/imaging.yaml", "samples/oct_block.yaml", "samples/protein_lysate.yaml", "samples/rna_lysate.yaml", "samples/slide.yaml", "samples/supernatant.yaml", "vessels/dish_10cm.yaml", "vessels/dish_35mm.yaml", "vessels/dish_6cm.yaml", "vessels/flask_t175.yaml", "vessels/flask_t25.yaml", "vessels/flask_t75.yaml", "vessels/plate_12.yaml", "vessels/plate_24.yaml", "vessels/plate_48.yaml", "vessels/plate_6.yaml";
-    "plaque": "analysis.wasm", "graphs/plaque@1.yaml", "module.yaml", "plugin.yaml", "samples/plaque_run.yaml";
-    "qpcr": "analysis.wasm", "graphs/qpcr@1.yaml", "module.yaml", "plugin.yaml", "samples/qpcr_run.yaml";
-};
+// `CARRIED` is written by build.rs from the folders under `library/modules`, so that it is whatever is
+// on disk rather than a list anyone has to remember to add to.
+include!(concat!(env!("OUT_DIR"), "/carried.rs"));
 
 /// The module that has to be there: a graph can hold nothing without its vessels and samples.
 pub const CORE: &str = "core";

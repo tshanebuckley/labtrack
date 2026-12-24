@@ -39,6 +39,15 @@ What was agreed on 2026-12-24, in this order. (Steps 1 to 3 are 0.4: templates a
 
 ## 11. Still to do
 
+- **labtrack and labdomain on GitHub.** Nothing can be checked for newer, and no pin can be verified, until the
+  repositories exist: every pin written so far names a commit in a repository that is not there yet. Whether the
+  Android library builds is also unknown until the workflow has run once — `ureq` reaches TLS through `aws-lc-rs`,
+  whose C and CMake build is the awkward part of cross-compiling, and no machine here can try it.
 - A figure with several charts in it (fold change beside ΔΔCt), laid out as one file.
-- Signing: a pin to a publisher as well as to a commit, so a module repository can be trusted rather than just named.
-- A release that carries the modules beside the binary rather than inside it, so one can be replaced without a new build.
+- **Signing — put off, agreed on 2026-12-24.** A pin says which commit a module came from, not who stands behind
+  it. When it is worth doing: sign a module folder with an SSH key, keep the trusted publishers in the library,
+  and verify locally rather than asking GitHub. A module that is unsigned, or signed by a key that isn't trusted,
+  still installs and works — it says so plainly on itself and on anything it works out, so that nobody's existing
+  work stops the day signing arrives.
+- A release that carries the modules beside the binary rather than inside it, so one can be replaced without a new
+  build. Not needed for the list to be right: build.rs reads the folders now.

@@ -354,6 +354,9 @@ pub fn complete(store: &mut Store, track: Uuid, entry: Entry, discard: bool) -> 
     let t = known(store, track)?;
     let growing: Vec<Target> = t.nodes.iter().filter(|n| n.class == Class::Vessel).flat_map(|n| n.targets()).collect();
     // (Before anything is discarded for it.)
+    if t.completed.is_some() {
+        refuse!("This study is completed already");
+    }
     if !t.plans.is_empty() || t.nodes.first().is_some_and(|n| n.planned) {
         refuse!("Something is still planned. Do it, or drop the plan, first");
     }
@@ -529,6 +532,7 @@ fn applied(
 pub fn other(store: &mut Store, track: Uuid, entry: Entry, action: Action) -> Result<Uuid> {
     match &action {
         Action::Noted { .. } if entry.note.trim().is_empty() => refuse!("The note is empty"),
+        Action::Reopened if known(store, track)?.completed.is_none() => refuse!("This study isn't completed"),
         _ => store.record(entry.draft(track, action)),
     }
 }

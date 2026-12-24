@@ -495,6 +495,7 @@ impl Shell {
                             ),
                     )
                     .child(header)
+                    .children(self.share_bar(t, cx))
                     .when(lost > 0, |d| {
                         d.child(div().px_3().py_1().rounded_md().bg(rgb(0xFFF4E0)).text_sm().child(format!(
                             "{lost} planned step{} no longer fit{} what was done: select what it is about to see why.",

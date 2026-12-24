@@ -8,6 +8,15 @@
 //! assert_eq!(Doc::read(&codes[0]).unwrap(), doc);
 //! ```
 
+#[cfg(feature = "github")]
+pub mod data;
+#[cfg(feature = "github")]
+pub mod files;
+#[cfg(feature = "github")]
+pub mod github;
+#[cfg(feature = "stand-in")]
+pub mod stand_in;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;

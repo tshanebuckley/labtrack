@@ -10,7 +10,7 @@ publish.workspace = true
 chrono = { version = "0.4", features = ["serde"] }
 csv = "1"
 # The vocabulary shared with LabelForge (docs/architecture.md): a copy until its repository has a release to name.
-labdomain = { path = "../../vendor/labdomain" }
+labdomain = { path = "../../vendor/labdomain", features = ["github"] }
 rusqlite = { version = "0.37", features = ["bundled", "backup"] }
 serde-saphyr = "3"
 serde = { version = "1", features = ["derive"] }
@@ -19,4 +19,5 @@ thiserror = "2"
 uuid = { version = "1", features = ["v7", "serde"] }
 
 [dev-dependencies]
+labdomain = { path = "../../vendor/labdomain", features = ["stand-in"] }
 tempfile = "3"

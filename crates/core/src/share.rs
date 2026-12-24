@@ -26,6 +26,11 @@ pub fn has_label(lib: &Library, n: &Node) -> bool {
     what(lib, n).is_some()
 }
 
+/// What a sample is, for a data repository: found by its code when its label is scanned.
+pub fn known(t: &Track, n: &Node, lib: &Library) -> Option<Item> {
+    Some(item(t, n, what(lib, n)?, lib))
+}
+
 /// A job for LabelForge: a label for each of these. Slides and tubes go on different tape, so one job
 /// is of one or the other.
 pub fn labels(samples: &[(&Track, &Node)], lib: &Library) -> Result<Doc> {

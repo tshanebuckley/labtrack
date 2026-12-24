@@ -135,6 +135,7 @@ impl Shell {
                             .children(units)
                             .child(div().flex().child(Button::new("add-unit").small().outline().label("Add a storage unit").on_click(cx.listener(|this, _, window, cx| this.ask(Ask::Unit(None), window, cx))))),
                     )
+                    .child(part("GitHub").child(self.github_settings(cx)))
                     .child(
                         part("Library: what can be tracked and recorded")
                             .child(line("Graph templates", lib.tracks.iter().map(|t| format!("{} (version {})", t.name, t.version)).collect::<Vec<_>>().join(", ")))

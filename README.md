@@ -70,6 +70,23 @@ it to plan what comes after. When it is done, press **Record it as done** on wha
 
 ![Search](docs/images/search.png)
 
+## With other computers, through GitHub
+
+1. Make a repository on GitHub, private unless all of it may be public. **Settings > GitHub > Add a repository**: its name, what it is for,
+   and a token (**Make a token on GitHub** opens the page, filled in). Do the same on the other computers, each with a token of its own.
+2. Above a graph, choose the repository. **Push now** sends what isn't there yet and takes in what others did. **Automatic** does it by itself: a
+   few seconds after each entry, and every five minutes for what others did. Without a connection labtrack goes on, and catches up later.
+3. Graphs that others pushed appear on their own the next time.
+
+Two people can work on the same graph; their entries are put together. When they contradict each other (both used up well C2), labtrack asks what
+stays. What doesn't is taken back, readable in the history, on every computer.
+
+![Entries of two computers that don't go together](docs/images/merge.png)
+
+Modules and templates have repositories of their own: **Get new files**, **Publish the lab's files**. A public one can be used without a token.
+Tokens are in the system's keychain, not in labtrack's files. What is pushed is described in
+[labdomain](https://github.com/tshanebuckley/labdomain)'s SPEC.md.
+
 ## Labels with LabelForge
 
 1. On **Staining** or **Fixed & samples**, tick what needs a label and press **Labels**. Slides and coverslips go together, as do

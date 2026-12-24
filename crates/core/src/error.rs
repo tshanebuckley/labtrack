@@ -9,6 +9,8 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("not readable: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    GitHub(#[from] labdomain::github::Error),
     #[error("CSV: {0}")]
     Csv(#[from] csv::Error),
 }

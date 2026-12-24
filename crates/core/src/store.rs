@@ -42,6 +42,10 @@ const MIGRATIONS: &[&str] = &[
     -- from the entries (tables.rs) are not here: they are made again whenever they are out of date.
     CREATE TABLE templates (id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (id, version));
 ",
+    "
+    -- 4 (labtrack 0.5): merged graphs, where a correction can be taken back; and which entries GitHub has.
+    CREATE TABLE there (repo TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY (repo, event)) WITHOUT ROWID;
+",
 ];
 
 pub struct Store {
@@ -69,8 +73,9 @@ pub struct Graph {
     pub name: String,
     pub events: Vec<Event>,
 }
-/// 2 (labtrack 0.2): times, places, completed studies. 3 (0.4): plans, runs, templates. Older files are read too.
-const BUNDLE: u32 = 3;
+/// 2 (labtrack 0.2): times, places, completed studies. 3 (0.4): plans, runs, templates. 4 (0.5): merged graphs.
+/// Older files are read too.
+const BUNDLE: u32 = 4;
 
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
@@ -151,6 +156,22 @@ impl Store {
         &self.db
     }
 
+    /// The templates graphs here were started with.
+    pub fn templates(&self) -> &[TrackKind] {
+        &self.templates
+    }
+
+    /// Codes that two samples have (made on two computers before either had a tag): code, and where.
+    pub fn duplicates(&self) -> Vec<(String, Vec<(Uuid, Uuid)>)> {
+        let mut by_code: std::collections::BTreeMap<&str, Vec<(Uuid, Uuid)>> = Default::default();
+        for t in &self.tracks {
+            for n in &t.nodes {
+                by_code.entry(&n.code).or_default().push((t.id, n.id));
+            }
+        }
+        by_code.into_iter().filter(|(_, l)| l.len() > 1).map(|(c, l)| (c.to_string(), l)).collect()
+    }
+
     /// The runs a sample went into (or is planned for).
     pub fn runs_of(&self, node: Uuid) -> Vec<&Track> {
         self.tracks.iter().filter(|t| t.nodes.iter().any(|n| n.inputs.iter().any(|l| l.node == node))).collect()
@@ -174,13 +195,24 @@ impl Store {
         Ok(())
     }
 
+    /// This computer's part of its codes ("A": SL-A0004), so that two computers don't give the same one. Empty: it
+    /// has never been connected to a repository.
+    pub fn tag(&self) -> String {
+        self.get("tag").unwrap_or_default()
+    }
+
     /// The next `n` codes with a prefix ("D": D-0001...). A code is never given twice, even when the
     /// entry that made it was corrected.
     pub fn next_codes(&self, prefix: &str, n: usize) -> Vec<String> {
-        let number = |code: &str| code.strip_prefix(prefix)?.strip_prefix('-')?.parse::<u32>().ok();
+        let tag = self.tag();
+        let number = |code: &str| {
+            let rest = code.strip_prefix(prefix)?.strip_prefix('-')?;
+            // (It counts on from the codes of before it had a tag.)
+            rest.strip_prefix(tag.as_str()).unwrap_or(rest).parse::<u32>().ok()
+        };
         let used = self.tracks.iter().flat_map(|t| &t.events).flat_map(|e| e.action.new_nodes()).filter_map(|n| number(&n.code));
         let last = used.max().unwrap_or(0) as usize;
-        (1..=n).map(|i| format!("{prefix}-{:04}", last + i)).collect()
+        (1..=n).map(|i| format!("{prefix}-{tag}{:04}", last + i)).collect()
     }
 
     /// Record one entry, or refuse it with nothing changed.
@@ -213,6 +245,14 @@ impl Store {
         if why.trim().is_empty() {
             refuse!("Say why (it is kept with the entry)");
         }
+        if let Some(t) = self.track(track) {
+            if t.voided.contains_key(&event) {
+                refuse!("This entry was corrected already");
+            }
+            if t.events.iter().any(|e| e.id == event && matches!(e.action, Action::Voided { .. })) {
+                refuse!("A correction can't be corrected; record it again instead");
+            }
+        }
         let draft =
             Draft { track, at: Local::now().fixed_offset(), by: by.into(), note: why.into(), plan: None, action: Action::Voided { event } };
         self.record(draft)
@@ -220,12 +260,17 @@ impl Store {
     }
 
     /// Add events to one graph: all or none.
-    fn add(&mut self, track: Uuid, new: Vec<Event>) -> Result<()> {
+    pub(crate) fn add(&mut self, track: Uuid, new: Vec<Event>) -> Result<()> {
         let mut events = self.track(track).map(|t| t.events.clone()).unwrap_or_default();
         events.extend(new.iter().cloned());
         let replayed = Track::replay(&events)?;
-        // A plan that can't be done is refused; one that can't be any more, after something else, is kept and says why.
-        if let Some(problem) = replayed.plans.iter().filter(|p| new.iter().any(|e| e.id == p.event)).find_map(|p| p.problem.as_ref()) {
+        // A plan made here that can't be done is refused; one that can't be any more, after something else, is kept and says why.
+        if let Some(problem) = replayed
+            .plans
+            .iter()
+            .filter(|p| new.iter().any(|e| e.id == p.event && e.origin == self.origin))
+            .find_map(|p| p.problem.as_ref())
+        {
             refuse!("{problem}");
         }
         let tx = self.db.transaction()?;

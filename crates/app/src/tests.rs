@@ -441,3 +441,107 @@ fn things_are_found_on_three_levels(cx: &mut TestAppContext) {
     b.click("show-in-graph");
     assert_eq!(b.read(|s| (s.screen, s.selected().unwrap().1.kind.clone())), (Screen::Tracking, "cdna".into()));
 }
+
+#[gpui_kit::test]
+fn a_graph_is_shared_kept_up_to_date_and_a_clash_decided(cx: &mut TestAppContext) {
+    use labdomain::{data, github::Repo, stand_in::StandIn};
+    use labtrack_core::event::Target;
+    use labtrack_core::make::{self, Entry, Put, Take};
+    use labtrack_core::sync;
+    let hub = StandIn::new();
+    hub.create("lab/data", true, "github_pat_x");
+    let mut b = Bench::open(cx, true);
+    let shell = b.shell.clone();
+    b.run(|_, cx| {
+        shell.update(cx, |s, _| {
+            s.github.api = Some(hub.address.clone());
+            s.github.tokens.only_here = true;
+        })
+    });
+    b.click("nav-settings");
+    b.ask("add-repo");
+    b.fill("repo-name", "https://github.com/lab/data");
+    b.fill("repo-token", "github_pat_wrong");
+    b.press("ok");
+    b.run(|w, _| assert!(w.within("dialog").try_find("error").is_some(), "GitHub doesn't know this token"));
+    b.fill("repo-token", "github_pat_x");
+    b.press("ok");
+    b.wait(false);
+    b.run(|_, _| ());
+    assert_eq!(b.read(|s| (s.store.tag(), sync::repos(&s.store).len())), ("A".into(), 1));
+    assert!(hub.files("lab/data").keys().any(|p| p.starts_with("computers/")), "its letter is taken");
+    // Nothing goes there by being connected.
+    assert!(!hub.files("lab/data").keys().any(|p| p.starts_with("graphs/")));
+
+    b.click("nav-tracking");
+    select(&mut b, |n| n.label == "Dose plate");
+    b.click("share-with");
+    b.run(|w, cx| w.press("down", cx));
+    b.run(|w, cx| w.press("down", cx));
+    b.run(|w, cx| w.press("enter", cx));
+    let (track, plate) = b.read(|s| (s.track.unwrap(), s.node.unwrap()));
+    assert!(b.read(|s| sync::shares(&s.store).contains_key(&track)));
+    b.click("push-now");
+    b.run(|_, _| ());
+    assert_eq!(hub.files("lab/data").keys().filter(|p| p.starts_with("graphs/")).count(), 1, "only this graph");
+    assert_eq!(b.read(|s| sync::waiting(&s.store, "lab/data", track)), 0);
+
+    // Automatic: an entry goes by itself after a moment.
+    b.click("automatic");
+    let lyse = |store: &mut Store, lib: &Library, well: &str, by: &str| {
+        let place = Some(Put { unit: "FRZ-1".into(), box_name: "R".into(), position: String::new() });
+        let form = Take { sample: "rna_lysate".into(), from: vec![Target::well(plate, well)], place, ..Default::default() };
+        let entry = Entry { at: chrono::Local::now().fixed_offset(), by: by.into(), ..Default::default() };
+        make::take(store, lib, track, entry, form).unwrap();
+    };
+    b.run(|_, cx| {
+        shell.update(cx, |s, _| {
+            let lib = s.lib.clone();
+            lyse(&mut s.store, &lib, "C1", "SB")
+        })
+    });
+    assert_eq!(b.read(|s| sync::waiting(&s.store, "lab/data", track)), 2);
+    let tick = |b: &mut Bench| {
+        for _ in 0..3 {
+            b.cx.executor().advance_clock(Duration::from_secs(5));
+            b.run(|_, _| ());
+        }
+    };
+    tick(&mut b);
+    assert_eq!(b.read(|s| sync::waiting(&s.store, "lab/data", track)), 0);
+
+    // Another computer takes a well; this one took the same, without a connection.
+    let folder = tempfile::tempdir().unwrap();
+    let mut other = Store::open(&folder.path().join("t.db")).unwrap();
+    let repo = Repo::new("lab/data", Some("github_pat_x")).unwrap().at(&hub.address);
+    let mut lib = Library::built_in();
+    lib.storage = labtrack_core::demo::units();
+    let there = data::fetch(&repo).unwrap();
+    sync::take_in(&mut other, "lab/data", &there).unwrap();
+    lyse(&mut other, &lib, "C2", "LD");
+    let push = sync::outgoing(&mut other, &lib, &there, &[track], "PC 2").unwrap();
+    assert_eq!(other.tag(), "B");
+    hub.offline(true);
+    b.run(|_, cx| {
+        shell.update(cx, |s, _| {
+            let lib = s.lib.clone();
+            lyse(&mut s.store, &lib, "C2", "SB")
+        })
+    });
+    tick(&mut b);
+    hub.offline(false);
+    data::push(&repo, &there, &push, "x").unwrap();
+    b.click("push-now");
+    b.run(|_, _| ());
+    assert_eq!(b.read(|s| s.github.clashes.len()), 1);
+    b.ask("clash");
+    b.press("keep-mine");
+    b.wait(false);
+    b.run(|_, _| ());
+    assert_eq!(b.read(|s| (s.github.clashes.len(), sync::waiting(&s.store, "lab/data", track))), (0, 0));
+    sync::take_in(&mut other, "lab/data", &data::fetch(&repo).unwrap()).unwrap();
+    let took =
+        |s: &Store| s.track(track).unwrap().nodes.iter().filter(|n| n.kind == "rna_lysate").map(|n| n.code.clone()).collect::<Vec<_>>();
+    let ours = b.read(|s| took(&s.store));
+    assert!(took(&other) == ours && ours.contains(&"RL-A0009".to_string()) && !ours.iter().any(|c| c.contains("-B")), "{ours:?}");
+}

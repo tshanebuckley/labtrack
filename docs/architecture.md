@@ -22,6 +22,7 @@ app (GPUI)  ──►  core (no interface)
 | `store` | The SQLite file; tracking graphs in and out. |
 | `tables` | SQL tables made from the entries, by the graph templates. |
 | `query` | Questions about them: the filter above a graph, and the Search screen. |
+| `sync` | Graphs, modules and templates exchanged with repositories on GitHub, and merging. |
 | `share` | Samples as a labdomain document, for the QR codes LabelForge scans. |
 | `report` | The inventory table, CSV, metadata for recap, entries in words. |
 
@@ -45,10 +46,17 @@ and samples, has the same `track` id. Every id is a UUID and every event names t
 recorded in (`origin`), so a graph can move whole: `Store::bundle` gives some or all of them,
 `Store::bring_in` adds only what is new and refuses a changed entry.
 
-**A push to a server** (planned) is `bundle` over the network, with `bring_in`'s rules on the other
-side. Two things to settle then: codes (D-0012) are counted per database, so two computers can give the same
-one (the UUIDs never clash); and `bring_in` accepts an entry only if the replayed graph still holds, so
-two computers that both use up the same well need a person to decide.
+**GitHub is exchanged with, not synced.** `labdomain::github` and `data` do what needs the network, `sync` what changes the store: fetch,
+take in, work out what is missing there, push. A push that is refused because someone else was faster starts again from the fetch, so
+entries are always checked against everyone else's before they go. The app runs this in the background (`app/src/github.rs`).
+
+**Merging is putting two sets of entries together** and replaying them. If the story doesn't hold, nothing is taken in and the graph isn't pushed: a
+`Clash` holds the entries that don't fit, found by adding one side's entries one by one to the other's graph. `settle` takes them back with
+`Voided` entries, so that every computer replays the same set and gets the same graph. For that, a correction can be voided too (only
+by `settle`), and the same thing corrected or completed twice is no contradiction.
+
+**Codes** have the computer's tag since they are given without asking anyone (`computers/` in the data repository says which are taken). Older codes
+have none, so two can be the same: Settings lists them, and a search or a scan shows both.
 
 **When something happened.** An entry has its day and the moment (`at`, with the offset from UTC, so that hours are right across a
 clock change). Entries are replayed in that order, those of the same minute as they were recorded. Entries of 0.1

@@ -166,36 +166,40 @@ fn compare(column: &str, op: Op, value: &str) -> (String, Vec<Sql>) {
     }
 }
 
-/// "RL-0003" as ("RL", 3).
-fn code(s: &str) -> Option<(String, i64)> {
+/// "RL-0003" as ("RL", "", 3), "rl-a3" as ("RL", "A", 3).
+fn code(s: &str) -> Option<(String, String, i64)> {
     let digits = s.find(|c: char| c.is_ascii_digit())?;
-    let prefix = s[..digits].trim_end_matches(['-', ' ']);
-    let ok = !prefix.is_empty() && prefix.chars().all(|c| c.is_ascii_alphabetic());
-    ok.then(|| Some((prefix.to_uppercase(), s[digits..].parse().ok()?))).flatten()
+    let (prefix, tag) = s[..digits].split_once('-').unwrap_or((s[..digits].trim_end(), ""));
+    let letters = |s: &str| s.chars().all(|c| c.is_ascii_alphabetic());
+    let ok = !prefix.is_empty() && letters(prefix) && letters(tag);
+    ok.then(|| Some((prefix.to_uppercase(), tag.to_uppercase(), s[digits..].parse().ok()?))).flatten()
 }
 
 /// "RL-0003, SL-1 to SL-12, CV" as SQL.
 fn codes(text: &str) -> Result<Asked> {
     let mut out = Asked::default();
-    let between = "(n.code LIKE ? AND CAST(substr(n.code, ?) AS INTEGER) BETWEEN ? AND ?)";
-    let mut range = |prefix: &str, a: i64, b: i64| {
-        let from = Sql::Integer(prefix.len() as i64 + 2);
-        out.and(between, [word(format!("{prefix}-%")), from, Sql::Integer(a.min(b)), Sql::Integer(a.max(b))]);
+    // (A code without a computer's tag means that number of any computer.)
+    let letters = "'ABCDEFGHIJKLMNOPQRSTUVWXYZ'";
+    let between = format!("(n.code GLOB ? AND CAST(ltrim(substr(n.code, ?), {letters}) AS INTEGER) BETWEEN ? AND ?)");
+    let mut range = |prefix: &str, tag: &str, a: i64, b: i64| {
+        let from = Sql::Integer((prefix.len() + tag.len()) as i64 + 2);
+        let like = if tag.is_empty() { format!("{prefix}-*") } else { format!("{prefix}-{tag}[0-9]*") };
+        out.and(&*between, [word(like), from, Sql::Integer(a.min(b)), Sql::Integer(a.max(b))]);
     };
     let mut others = vec![];
     for part in text.split([',', ';', '\n']).map(str::trim).filter(|p| !p.is_empty()) {
         let ends = part.split_once(" to ").or_else(|| part.split_once("..")).or_else(|| part.split_once(['–', '—']));
         if let Some((a, b)) = ends {
-            let Some((prefix, first)) = code(a.trim()) else { refuse!("IDs: {part:?} isn't a range (write RL-0001 to RL-0012)") };
+            let Some((prefix, tag, first)) = code(a.trim()) else { refuse!("IDs: {part:?} isn't a range (write RL-0001 to RL-0012)") };
             // ("RL-1 to 12" too)
-            let last = b.trim().parse().ok().or_else(|| code(b.trim()).filter(|(p, _)| *p == prefix).map(|(_, n)| n));
+            let last = b.trim().parse().ok().or_else(|| code(b.trim()).filter(|(p, t, _)| *p == prefix && *t == tag).map(|(_, _, n)| n));
             let Some(last) = last else { refuse!("IDs: {part:?} isn't a range (write RL-0001 to RL-0012)") };
-            range(&prefix, first, last);
+            range(&prefix, &tag, first, last);
             continue;
         }
         for one in part.split_whitespace() {
             match code(one) {
-                Some((prefix, n)) => range(&prefix, n, n),
+                Some((prefix, tag, n)) => range(&prefix, &tag, n, n),
                 None => others.push(one.trim_end_matches('-').to_string()),
             }
         }

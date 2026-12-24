@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 mod detail;
 mod form;
+mod github;
 mod labels;
 mod look;
 mod plates;

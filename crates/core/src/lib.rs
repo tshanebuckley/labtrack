@@ -7,6 +7,7 @@
 //! - [`store`]: the SQLite file, and tracking graphs in and out of it.
 //! - [`tables`]: SQL tables made from the entries, by the graph templates; [`query`]: questions about them.
 //! - [`make`]: the entries for what a person does at the bench (passage, fix, stain).
+//! - [`sync`]: graphs, modules and templates exchanged with repositories on GitHub, and merging.
 //! - [`share`]: slides and tubes in the vocabulary shared with LabelForge.
 //! - [`report`]: tables, CSV, and metadata for recap.
 
@@ -21,6 +22,7 @@ pub mod report;
 pub mod share;
 pub mod state;
 pub mod store;
+pub mod sync;
 pub mod tables;
 pub mod wells;
 

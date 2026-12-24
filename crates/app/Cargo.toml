@@ -7,15 +7,18 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-labdomain = { path = "../../vendor/labdomain" }
+labdomain = { path = "../../vendor/labdomain", features = ["github"] }
 labtrack-core = { path = "../core" }
 gpui-kit = "1.1"
 chrono = "0.4"
 serde_json = "1"
 jiff = "1"
+# GitHub tokens: in the system's keychain (Windows Credential Manager, macOS Keychain, Secret Service on Linux).
+keyring = "4"
 qrcodegen = "1.8"
 uuid = "1"
 
 [dev-dependencies]
 gpui-kit = { version = "1.1", features = ["test-support"] }
+labdomain = { path = "../../vendor/labdomain", features = ["github", "stand-in"] }
 tempfile = "3"

@@ -3,6 +3,7 @@
 //! `samples`, `staining`, `settings`) and the panel (`detail`) are `impl Shell` in files of their own.
 
 use crate::form::{text_input, value};
+use crate::github::GitHub;
 use crate::look::{self, faint};
 use crate::search::{GraphFilter, Search};
 use chrono::NaiveDate;
@@ -84,6 +85,7 @@ pub struct Shell {
     /// What is looked for in the graph, and on the Search screen.
     pub filter: GraphFilter,
     pub search: Search,
+    pub github: GitHub,
     pub find_sample: Entity<InputState>,
     /// Samples screen: the kind shown (none: all), and whether those used up are.
     pub kind: Option<String>,
@@ -116,6 +118,7 @@ impl Shell {
         ];
         subscriptions.extend(filter.watch(cx));
         subscriptions.extend(search.watch(cx));
+        Self::watch_github(window, cx);
         let first = store.tracks().iter().find(|t| t.completed.is_none());
         let track = first.map(|t| t.id);
         let node = first.and_then(|t| t.nodes.first()).map(|n| n.id);
@@ -133,6 +136,7 @@ impl Shell {
             graph_kind: None,
             filter,
             search,
+            github: GitHub::new(),
             find_sample,
             kind: None,
             gone: false,

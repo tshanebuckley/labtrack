@@ -209,20 +209,24 @@ impl Track {
             refuse!("an entry is damaged: its time is not on its day ({})", e.date);
         }
         let known: HashMap<Uuid, &Event> = events.iter().map(|e| (e.id, e)).collect();
-        let mut voided = HashMap::new();
+        let mut corrections: HashMap<Uuid, Vec<Uuid>> = HashMap::new(); // what they are about -> the corrections
         for e in &events {
             if let Action::Voided { event } = &e.action {
                 match known.get(event).map(|x| &x.action) {
                     None => refuse!("the entry to correct isn't there"),
-                    Some(Action::Voided { .. }) => refuse!("a correction can't be corrected; record it again instead"),
                     Some(Action::TrackStarted { .. }) => {
                         refuse!("the start of a tracking graph can't be taken back; discard its vessels instead")
                     }
-                    Some(_) if voided.contains_key(event) => refuse!("this entry was corrected already"),
-                    Some(_) => voided.insert(*event, e.id),
-                };
+                    Some(_) => corrections.entry(*event).or_default().push(e.id),
+                }
             }
         }
+        // Two computers may have corrected the same entry: the first correction counts, the other changes nothing. When
+        // they are merged, a correction can be taken back itself (`sync`).
+        fn correction_of(id: Uuid, all: &HashMap<Uuid, Vec<Uuid>>, depth: usize) -> Option<Uuid> {
+            all.get(&id)?.iter().copied().find(|c| depth > 50 || correction_of(*c, all, depth + 1).is_none())
+        }
+        let voided: HashMap<Uuid, Uuid> = corrections.keys().filter_map(|id| Some((*id, correction_of(*id, &corrections, 0)?))).collect();
         // Which entry carries out which plan.
         let mut done: HashMap<Uuid, Uuid> = HashMap::new();
         for e in events.iter().filter(|e| !voided.contains_key(&e.id)) {
@@ -492,7 +496,10 @@ impl Track {
     fn apply(&mut self, e: &Event) -> Result<()> {
         let when = e.when();
         if let Some(done) = self.completed
-            && !matches!(e.action, Action::Stored { .. } | Action::Noted { .. } | Action::Discarded { .. } | Action::Reopened)
+            && !matches!(
+                e.action,
+                Action::Stored { .. } | Action::Noted { .. } | Action::Discarded { .. } | Action::Reopened | Action::Completed
+            )
         {
             refuse!("this study was completed on {done}; reopen it first");
         }
@@ -506,6 +513,8 @@ impl Track {
                 (n.planned, n.created, n.by) = (false, when, e.by.clone());
                 (n.fields, n.detail, n.inputs) = (fields.clone(), detail.clone(), inputs.clone());
             }
+            // (Again, on another computer.)
+            Action::Completed if self.completed.is_some() => {}
             Action::Completed => {
                 if !self.plans.is_empty() || self.nodes.first().is_some_and(|n| n.planned) {
                     refuse!("something is still planned. Do it, or drop the plan, first");
@@ -518,9 +527,7 @@ impl Track {
                 self.completed = Some(when);
             }
             Action::Reopened => {
-                if self.completed.take().is_none() {
-                    refuse!("this study isn't completed");
-                }
+                self.completed = None;
             }
             Action::Derived { nodes, used_up } => self.derive(nodes, *used_up, e)?,
             Action::Applied { condition, name, record, text, detail, replaces, stain, targets } => {

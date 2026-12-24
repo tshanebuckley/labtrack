@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0
+
+- **GitHub.** Graphs, modules (conditions, vessels, samples) and graph templates are shared through repositories, any number of them, private or
+  public, each for one of these (**Settings > GitHub**). Only what one side is missing is exchanged.
+- Above each graph: where it is shared, **Automatic**, and **Push now**. Nothing goes to GitHub until a graph is shared.
+- **Several computers.** Each has a letter in its new codes (`SL-A0012`). Entries of two computers are merged; when they don't go together,
+  labtrack shows which, and one person decides for all.
+- A file of 0.4 is copied to `backups/` and opened as it is; 0.4 can't open it afterwards.
+
 ## 0.4.0
 
 - **Plans.** A passage, condition, sample, staining or run can be planned: choose *Planned* in its dialog. It is drawn dashed, changes no

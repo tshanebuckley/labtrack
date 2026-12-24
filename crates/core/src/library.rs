@@ -490,6 +490,11 @@ impl Library {
         self.problems.extend(missing);
     }
 
+    /// Whether a file's text can be used in this folder of the library.
+    pub fn check_file(dir: &str, text: &str) -> Result<(), String> {
+        Library::default().add(dir, text)
+    }
+
     pub fn unit(&self, id: &str) -> Option<&StorageUnit> {
         self.storage.iter().find(|u| u.id.eq_ignore_ascii_case(id))
     }

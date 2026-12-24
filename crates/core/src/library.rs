@@ -13,8 +13,8 @@ macro_rules! built_in {
 const BUILT_IN: &[(&str, &str, &str)] = built_in! {
     "conditions" "json": "medium", "virus_infection", "treatment", "agent", "cell_line", "cell_type", "organoid_type", "panel", "section", "antibody_stain";
     "vessels" "yaml": "dish_10cm", "dish_6cm", "dish_35mm", "plate_6", "plate_12", "plate_24", "plate_48", "flask_t25", "flask_t75", "flask_t175";
-    "samples" "yaml": "fixed_organoids", "oct_block", "slide", "coverslip", "protein_lysate", "rna_lysate", "imaging", "frozen_vial", "cdna", "qpcr_run";
-    "graphs" "yaml": "organoid@1", "organoid@2", "culture@1", "culture@2", "qpcr@1";
+    "samples" "yaml": "fixed_organoids", "oct_block", "slide", "coverslip", "protein_lysate", "rna_lysate", "imaging", "frozen_vial", "cdna", "qpcr_run", "bca_run";
+    "graphs" "yaml": "organoid@1", "organoid@2", "culture@1", "culture@2", "qpcr@1", "bca@1";
 };
 /// "tracks" is what "graphs" was called before 0.4.
 const FOLDERS: [&str; 6] = ["conditions", "vessels", "samples", "graphs", "tracks", "storage"];

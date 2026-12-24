@@ -1,0 +1,7 @@
+# A plate is a graph of its own, so that lysates of any number of studies can go on it.
+id: bca
+version: 1
+name: BCA protein assay
+starts: bca_run
+inputs: [protein_lysate]
+order: 3

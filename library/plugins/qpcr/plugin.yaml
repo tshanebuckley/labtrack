@@ -1,0 +1,75 @@
+# qPCR: Ct values against reference genes and a control condition. The arithmetic is in analysis.wasm,
+# built from plugins/qpcr (see plugins/build.sh).
+id: qpcr
+version: 1
+name: qPCR
+description: >-
+  Each cDNA is one biological replicate; the wells of the same cDNA and gene are its technical replicates. Gives
+  ΔCt against the reference genes, ΔΔCt against a control condition, and the fold change 2^−ΔΔCt. With a standard
+  curve instead, gives copies and the efficiency.
+for: [qpcr_run]
+measures: Ct
+roles:
+  - id: ct
+    name: Ct
+    description: One well of one gene in one cDNA.
+    color: 0
+    fields:
+      - key: gene
+        label: Gene
+        kind: text
+        required: true
+        help: What was amplified in this well (ICP27, GAPDH).
+      - key: sample
+        label: cDNA
+        kind: input
+        required: true
+        help: Which cDNA is in this well. It is one biological replicate, and it carries its conditions.
+      - key: replicate
+        label: Technical replicate
+        kind: number
+        sequence: true
+        help: Marking several wells at once numbers them 1, 2, 3.
+  - id: ntc
+    name: No-template control
+    description: Water instead of cDNA. labtrack says so if it amplifies.
+    color: 7
+    fields:
+      - { key: gene, label: Gene, kind: text }
+  - id: standard
+    name: Standard
+    description: A dilution of a known quantity, for counting copies.
+    color: 3
+    fields:
+      - { key: gene, label: Gene, kind: text, required: true }
+      - { key: quantity, label: Quantity, kind: number, required: true, unit: copies, help: How much is in this well. }
+      - { key: replicate, label: Technical replicate, kind: number, sequence: true }
+settings:
+  - key: method
+    label: What to work out
+    kind: choice
+    default: relative
+    options:
+      - { value: relative, name: Fold change against a control condition (ΔΔCt) }
+      - { value: absolute, name: Copies, from a standard curve }
+  - key: reference_genes
+    label: Reference genes
+    kind: text
+    default: GAPDH
+    help: What each cDNA's target genes are measured against. Several, separated by commas, are averaged.
+  - key: control
+    label: Control condition
+    kind: condition
+    help: What the others are compared with. Left empty, labtrack takes the one that reads like a control (Mock).
+  - key: group_by
+    label: Group by
+    kind: text
+    help: >-
+      Which conditions name the groups (their ids, separated by commas). Left empty, labtrack uses those that
+      differ between the cDNAs of this run.
+  - key: max_spread
+    label: Say so above this SD
+    kind: number
+    default: "0.5"
+    unit: Ct
+    help: Technical replicates further apart than this are worth a second look.

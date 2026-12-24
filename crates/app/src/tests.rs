@@ -86,6 +86,14 @@ impl<'a> Bench<'a> {
         self.press("ok");
         self.wait(false);
     }
+    /// Type into a box that is on the screen itself, not in a dialog.
+    fn type_in(&mut self, id: impl Into<gpui_kit::ElementId> + Clone, text: &str) {
+        self.run(|w, cx| {
+            w.click(id, cx);
+            w.press(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, cx);
+            w.input(text, cx);
+        });
+    }
     fn read<R>(&mut self, f: impl FnOnce(&Shell) -> R) -> R {
         self.cx.read(|cx| f(self.shell.read(cx)))
     }
@@ -138,7 +146,7 @@ fn wells_are_chosen_infected_and_lysed(cx: &mut TestAppContext) {
     b.click("nav-plates");
     assert_eq!(b.read(|s| (s.screen, s.selected().unwrap().1.code.clone())), (Screen::Plates, "P-0001".into()));
     b.click("well-C1");
-    b.click("well-C2");
+    b.click("well-C5");
     b.click("well-A1"); // used up: chosen, but nothing can be done to it
     assert_eq!(b.read(|s| s.targets().len()), 2);
     b.ask("do-apply");
@@ -243,7 +251,7 @@ fn a_study_is_completed_found_and_reopened(cx: &mut TestAppContext) {
     b.ok();
     assert_eq!(
         b.read(|s| (s.studies, s.active().count(), s.store.track(organoids.0).unwrap().completed.is_some())),
-        (Studies::Completed, 3, true)
+        (Studies::Completed, 4, true)
     );
     b.click("studies-active");
     assert!(b.read(|s| s.selected().unwrap().0.completed.is_none()));
@@ -251,7 +259,7 @@ fn a_study_is_completed_found_and_reopened(cx: &mut TestAppContext) {
     b.run(|_, cx| shell.update(cx, |s, cx| s.select(organoids.0, Some(organoids.1), cx)));
     b.ask("reopen");
     b.ok();
-    assert_eq!(b.read(|s| (s.studies, s.active().count())), (Studies::Active, 4));
+    assert_eq!(b.read(|s| (s.studies, s.active().count())), (Studies::Active, 5));
 }
 
 #[gpui_kit::test]
@@ -288,7 +296,7 @@ fn labels_are_shown_as_codes(cx: &mut TestAppContext) {
     b.click("nav-samples");
     b.click("kind-rna_lysate");
     b.click("tick-all");
-    assert_eq!(b.read(|s| s.ticked.len()), 7);
+    assert_eq!(b.read(|s| s.ticked.len()), 10);
     b.ask("labels");
     b.run(|w, _| {
         let code = w.within("dialog").find("qr").bounds();
@@ -380,13 +388,13 @@ fn a_run_is_made_from_ticked_cdna_and_a_planned_one_done(cx: &mut TestAppContext
     b.ok();
     assert_eq!(
         b.read(|s| (s.screen, s.selected().map(|(t, n)| (t.name.clone(), n.inputs.len())).unwrap())),
-        (Screen::Tracking, ("Third run".into(), 6))
+        (Screen::Tracking, ("Third run".into(), 9))
     );
     select(&mut b, |n| n.kind == "qpcr_run" && n.planned);
     b.ask("do-run");
     b.press("input-CD-0002");
     b.ok();
-    assert_eq!(b.read(|s| s.selected().map(|(_, n)| (n.planned, n.inputs.len())).unwrap()), (false, 6));
+    assert_eq!(b.read(|s| s.selected().map(|(_, n)| (n.planned, n.inputs.len())).unwrap()), (false, 9));
     // Through the New dialog, with another type of graph.
     b.ask("new-track");
     b.pick("track-kind", 2);
@@ -436,7 +444,7 @@ fn things_are_found_on_three_levels(cx: &mut TestAppContext) {
     b.click(("saved", 0usize));
     b.run(|_, cx| assert_eq!(shell.read(cx).search_filter(cx), f));
     b.click("tick-all");
-    assert_eq!(b.read(|s| s.ticked.len()), 4);
+    assert_eq!(b.read(|s| s.ticked.len()), 6);
     b.click(("row", 0usize));
     b.click("show-in-graph");
     assert_eq!(b.read(|s| (s.screen, s.selected().unwrap().1.kind.clone())), (Screen::Tracking, "cdna".into()));
@@ -518,14 +526,14 @@ fn a_graph_is_shared_kept_up_to_date_and_a_clash_decided(cx: &mut TestAppContext
     lib.storage = labtrack_core::demo::units();
     let there = data::fetch(&repo).unwrap();
     sync::take_in(&mut other, "lab/data", &there).unwrap();
-    lyse(&mut other, &lib, "C2", "LD");
+    lyse(&mut other, &lib, "C3", "LD");
     let push = sync::outgoing(&mut other, &lib, &there, &[track], "PC 2").unwrap();
     assert_eq!(other.tag(), "B");
     hub.offline(true);
     b.run(|_, cx| {
         shell.update(cx, |s, _| {
             let lib = s.lib.clone();
-            lyse(&mut s.store, &lib, "C2", "SB")
+            lyse(&mut s.store, &lib, "C3", "SB")
         })
     });
     tick(&mut b);
@@ -543,5 +551,190 @@ fn a_graph_is_shared_kept_up_to_date_and_a_clash_decided(cx: &mut TestAppContext
     let took =
         |s: &Store| s.track(track).unwrap().nodes.iter().filter(|n| n.kind == "rna_lysate").map(|n| n.code.clone()).collect::<Vec<_>>();
     let ours = b.read(|s| took(&s.store));
-    assert!(took(&other) == ours && ours.contains(&"RL-A0009".to_string()) && !ours.iter().any(|c| c.contains("-B")), "{ours:?}");
+    assert!(took(&other) == ours && ours.contains(&"RL-A0011".to_string()) && !ours.iter().any(|c| c.contains("-B")), "{ours:?}");
+}
+
+/// The whole way through an analysis: load the readings, mark the cells, work it out, look at the chart.
+#[gpui_kit::test]
+fn qpcr_readings_are_loaded_marked_and_worked_out(cx: &mut TestAppContext) {
+    use labtrack_core::plugin::Mark;
+    let mut b = Bench::open(cx, true);
+    b.click("nav-analysis");
+    // The runs of every study are here, a qPCR plate and a BCA plate among them.
+    let runs = b.read(|s| s.store.tracks().iter().flat_map(|t| t.nodes.iter()).filter(|n| n.kind == "qpcr_run").count());
+    assert!(runs >= 1, "a qPCR run in the demo");
+    let code = b.read(|s| {
+        s.store.tracks().iter().flat_map(|t| t.nodes.iter()).find(|n| n.kind == "qpcr_run" && !n.planned).map(|n| n.code.clone()).unwrap()
+    });
+    b.click(gpui_kit::SharedString::from(format!("run-{code}")));
+    assert!(b.read(|s| s.work.run.is_some() && s.work.plugin.as_deref() == Some("qpcr")));
+
+    // The file as the instrument wrote it, header block and all.
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/qpcr-quantstudio.csv");
+    b.type_in("analysis-path", file);
+    b.click("analysis-open");
+    let (rows, columns) = b.read(|s| {
+        let sheet = s.work.sheet().unwrap();
+        (sheet.rows.len(), sheet.rows.iter().map(|r| r.len()).max().unwrap_or(0))
+    });
+    assert_eq!((rows, columns), (64, 6), "every line of the file, the header block too");
+    assert_eq!(b.read(|s| s.work.sheet().unwrap().rows[6][0].clone()), "[Results]");
+
+    // Three wells of one cDNA and gene, marked at once: they are its technical replicates 1, 2 and 3.
+    b.click("role-ct");
+    b.type_in("field-gene", "GAPDH");
+    b.type_in("field-sample", "CD-0001");
+    for r in 8..11 {
+        b.click(gpui_kit::SharedString::from(format!("cell-{}", labtrack_core::sheet::Sheet::cell_name(r, 4))));
+    }
+    assert_eq!(b.read(|s| s.work.picked.len()), 3);
+    b.click("analysis-mark");
+    let marked = b.read(|s| s.work.marks.clone());
+    assert_eq!(marked.len(), 3);
+    assert_eq!(marked.iter().map(|m| m.values["replicate"].clone()).collect::<Vec<_>>(), ["1", "2", "3"], "numbered down the cells");
+    assert!(marked.iter().all(|m| m.values["sample"] == "CD-0001" && m.values["gene"] == "GAPDH"));
+    assert!(b.read(|s| s.work.picked.is_empty()), "the cells are let go once marked");
+
+    // The rest of the plate the same way. Nine cDNAs of two genes, then a no-template control each.
+    let cdnas = ["CD-0001", "CD-0002", "CD-0003", "CD-0004", "CD-0005", "CD-0006", "CD-0007", "CD-0008", "CD-0009"];
+    let mut marks: Vec<Mark> = vec![];
+    let mut row = 8;
+    for gene in ["GAPDH", "ICP27"] {
+        for code in cdnas {
+            for replicate in 1..=3 {
+                let values = [("gene", gene), ("sample", code), ("replicate", &replicate.to_string())]
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .into();
+                marks.push(Mark { row, col: 4, role: "ct".into(), values });
+                row += 1;
+            }
+        }
+        marks.push(Mark { row, col: 4, role: "ntc".into(), values: [("gene".to_string(), gene.to_string())].into() });
+        row += 1;
+    }
+    b.run(|_, _| ());
+    let shell = b.shell.clone();
+    b.cx.update(|cx| shell.update(cx, |s, _| s.work.marks = marks));
+
+    b.click("analysis-run");
+    let out = b.read(|s| s.work.outcome.clone()).expect("it worked out");
+    assert_eq!(out.problems, Vec::<String>::new(), "{:?}", out.notes);
+    let fold = out.charts.iter().find(|c| c.id == "fold").expect("a fold change chart");
+    let bar = |group: &str| fold.bars.iter().find(|b| b.group.contains(group)).unwrap_or_else(|| panic!("{group}: {:?}", fold.bars));
+    // Mock is the control, so it sits at one; the infected condition is hundreds of times that, and acyclovir
+    // knocks it back. Three cDNAs behind each bar, drawn as three points.
+    assert!((bar("Mock").value - 1.0).abs() < 0.001, "{}", bar("Mock").value);
+    assert!((500.0..800.0).contains(&bar("17syn+ MOI 0.1").value), "{}", bar("17syn+ MOI 0.1").value);
+    // Acyclovir knocks it back, but doesn't stop it.
+    let acv = bar("Acyclovir");
+    assert!((20.0..40.0).contains(&acv.value), "{}", acv.value);
+    assert!(fold.bars.iter().all(|b| b.points.len() == 3), "three biological replicates a bar");
+    assert!(fold.bars.iter().filter(|b| !b.group.contains("Mock")).all(|b| b.error.is_some_and(|e| e > 0.0)), "error bars");
+
+    // Every condition in one chart to start with, then one chart each.
+    assert!(b.read(|s| s.work.panels.values().all(|p| *p == 0)), "one chart to begin with");
+    b.click("panels-each");
+    assert!(
+        b.read(|s| {
+            let mut seen: Vec<usize> = s.work.panels.values().copied().collect();
+            seen.sort_unstable();
+            seen.dedup();
+            seen.len() == s.work.panels.len()
+        }),
+        "a chart each"
+    );
+
+    // Recorded, it comes back with the run: the plate, the marks and the answer.
+    b.click("analysis-keep");
+    assert!(b.read(|s| s.work.recorded && s.work.problem.is_none()), "{:?}", b.read(|s| s.work.problem.clone()));
+    let kept = b.read(|s| {
+        let (t, n) = s.work.run.unwrap();
+        let track = s.store.track(t).unwrap();
+        labtrack_core::analysis::of_node(track, n).last().map(|(_, a)| (a.marks.len(), a.sheet.rows.len(), a.outcome.charts.len()))
+    });
+    assert_eq!(kept, Some((56, 64, out.charts.len())));
+}
+
+/// The BCA, the same way: the readings, the standards, the dilutions, and the curve to look at.
+#[gpui_kit::test]
+fn bca_readings_make_a_curve_and_loading_volumes(cx: &mut TestAppContext) {
+    use labtrack_core::plugin::Mark;
+    let mut b = Bench::open(cx, true);
+    b.click("nav-analysis");
+    let code =
+        b.read(|s| s.store.tracks().iter().flat_map(|t| t.nodes.iter()).find(|n| n.kind == "bca_run").map(|n| n.code.clone()).unwrap());
+    b.click(gpui_kit::SharedString::from(format!("run-{code}")));
+    assert_eq!(b.read(|s| s.work.plugin.clone()), Some("bca".into()));
+    let lysates = b.read(|s| {
+        let (t, n) = s.work.run.unwrap();
+        let run = s.store.track(t).unwrap().node(n).unwrap();
+        labtrack_core::analysis::inputs(&s.store, run).iter().map(|i| i.code.clone()).collect::<Vec<_>>()
+    });
+    assert_eq!(lysates.len(), 3, "a lysate for each condition: {lysates:?}");
+
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/bca-plate.csv");
+    b.type_in("analysis-path", file);
+    b.click("analysis-open");
+    assert!(b.read(|s| s.work.sheet().unwrap().rows.len()) > 20);
+
+    // The standards, in duplicate, down the first two columns; then each lysate at two dilutions.
+    let mut marks: Vec<Mark> = vec![];
+    let mut row = 2;
+    for conc in [0.0, 25.0, 125.0, 250.0, 500.0, 750.0, 1000.0, 2000.0] {
+        for _ in 0..2 {
+            let role = if conc == 0.0 { "blank" } else { "standard" };
+            marks.push(Mark { row, col: 3, role: role.into(), values: [("conc".to_string(), conc.to_string())].into() });
+            row += 1;
+        }
+    }
+    for code in &lysates {
+        for dilution in [10, 20] {
+            for replicate in 1..=2 {
+                let values = [("sample", code.as_str()), ("dilution", &dilution.to_string()), ("replicate", &replicate.to_string())]
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .into();
+                marks.push(Mark { row, col: 3, role: "sample".into(), values });
+                row += 1;
+            }
+        }
+    }
+    b.run(|_, _| ());
+    let shell = b.shell.clone();
+    b.cx.update(|cx| {
+        shell.update(cx, |s, _| {
+            s.work.marks = marks;
+            // 20 µg to load in 30 µL, and a curve that bends.
+            s.work.settings.insert("fit".into(), "quadratic".into());
+            s.work.settings.insert("target_ug".into(), "20".into());
+            s.work.settings.insert("target_volume".into(), "30".into());
+        })
+    });
+    b.click("analysis-run");
+    let out = b.read(|s| s.work.outcome.clone()).expect("it worked out");
+    assert_eq!(out.problems, Vec::<String>::new(), "{:?}", out.notes);
+
+    // The standard curve, to look at: the standards, the line through them, and each lysate on it.
+    let curve = out.charts.iter().find_map(|c| c.curve.as_ref().map(|k| (c, k))).expect("a curve");
+    assert_eq!(curve.1.points.len(), 14, "the standards, the blank apart");
+    assert!(curve.1.unknowns.len() == 6, "each lysate at each dilution, on the curve");
+    assert!(curve.1.fit_text.contains("R²"), "{}", curve.1.fit_text);
+    assert!(curve.0.name.to_lowercase().contains("curve") || curve.0.id.contains("curve"), "{}", curve.0.name);
+
+    // The dilutions of one lysate must agree, which is what the dilution chart is for.
+    let dilutions = out.charts.iter().find(|c| c.id == "dilutions").expect("a chart of the dilutions");
+    assert_eq!(dilutions.bars.len(), 6);
+    for code in &lysates {
+        let mine: Vec<f64> = dilutions.bars.iter().filter(|b| b.group == *code).map(|b| b.value).collect();
+        assert_eq!(mine.len(), 2, "{code}");
+        let off = (mine[0] - mine[1]).abs() / mine[0];
+        assert!(off < 0.1, "{code}: ×10 and ×20 should agree, got {mine:?}");
+    }
+    // What was in them, and how much of each to load.
+    let table = out.tables.iter().find(|t| t.id == "lysates").unwrap();
+    assert_eq!(table.rows.len(), 6);
+    assert!(table.columns.iter().any(|c| c.contains("Load")) && table.columns.iter().any(|c| c.contains("Buffer")));
+    let first: f64 = table.rows[0][5].parse().unwrap();
+    assert!((1400.0..2300.0).contains(&first), "a lysate of a few mg/mL: {first}");
+    let load: f64 = table.rows[0][6].parse().unwrap();
+    assert!((20.0 / (first / 1000.0) - load).abs() < 0.2, "20 µg of it: {load} µL");
 }

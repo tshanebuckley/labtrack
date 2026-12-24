@@ -229,10 +229,10 @@ fn everything_travels_and_codes_from_before_stay() {
     a.exchange();
     assert_eq!(a.store.next_codes("SL", 1), ["SL-A0007"]);
     let mut b = Computer::new(&hub);
-    assert_eq!(b.store.tracks().len(), 5);
+    assert_eq!(b.store.tracks().len(), 6);
     assert_eq!(a.table(), b.table());
     assert_eq!(b.store.next_codes("SL", 1), ["SL-B0007"]);
-    assert_eq!(b.store.templates().len(), 3);
+    assert_eq!(b.store.templates().len(), 4);
     let q = |c: &str| labtrack_core::query::Filter { codes: c.into(), ..Default::default() };
     assert_eq!(labtrack_core::query::find(&b.store, &q("SL-2 to SL-4")).unwrap().len(), 3);
     // Tampered with on github.com: that graph says so, the others go on.

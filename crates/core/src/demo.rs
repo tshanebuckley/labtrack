@@ -139,8 +139,11 @@ pub fn fill(store: &mut Store, lib: &Library) -> Result<()> {
         })
     };
     take(store, lib, c, on(3, "LD", "Before lysis"), from("imaging", "A1, A3, A5", false)?)?;
-    take(store, lib, c, on(3, "LD", ""), from("rna_lysate", "row A", false)?)?;
-    take(store, lib, c, on(3, "LD", "Two wells per lane"), from("protein_lysate", "B1-B2", true)?)?;
+    take(store, lib, c, on(3, "LD", ""), from("rna_lysate", "A1-A6, C2, C4, C6", false)?)?;
+    // One lysate for each condition, the wells of it pooled.
+    for wells in ["B1-B2", "B3-B4", "B5-B6"] {
+        take(store, lib, c, on(3, "LD", "Two wells per lane"), from("protein_lysate", wells, true)?)?;
+    }
     take(store, lib, c, on(3, "LD", ""), from("coverslip", "D1, D3, D5", false)?)?;
     let vials = Take {
         sample: "frozen_vial".into(),
@@ -179,6 +182,19 @@ pub fn fill(store: &mut Store, lib: &Library) -> Result<()> {
     let first = Run { kind: "qpcr".into(), name: "ICP27 in both models".into(), fields: genes("ICP27, GAPDH"), inputs: inputs.clone() };
     make::run(store, lib, on(1, "SB", ""), first)?;
 
+    // A BCA plate, with the protein lysates of this study on it.
+    let proteins: Vec<(uuid::Uuid, uuid::Uuid)> = match store.track(c) {
+        Some(t) => t.nodes.iter().filter(|n| n.kind == "protein_lysate").map(|n| (c, n.id)).collect(),
+        None => vec![],
+    };
+    if !proteins.is_empty() {
+        let fields = rec(json!({"kit": "Pierce BCA", "plate": "96 wells", "reader": "SpectraMax i3x", "wavelength": "562"}));
+        let bca = Run { kind: "bca".into(), name: "Lysates before the gel".into(), fields, inputs: proteins };
+        make::run(store, lib, on(1, "SB", ""), bca)?;
+    }
+
+    analyse(store)?;
+
     // What is planned: a run, a staining, and the last dish through to blocks.
     let plan = |days: i64| Entry { mode: Mode::Planned, ..on(-days, "SB", "") };
     let next = Run { kind: "qpcr".into(), name: "Interferon response".into(), fields: genes("IFNB1, ISG15, GAPDH"), inputs };
@@ -214,5 +230,82 @@ pub fn fill(store: &mut Store, lib: &Library) -> Result<()> {
     };
     take(store, lib, old, on(75, "LD", ""), tube)?;
     make::complete(store, old, on(60, "LD", "Written up"), false)?;
+    Ok(())
+}
+
+/// The readings of the two plates, marked up and worked out, so that the demo shows a finished analysis.
+///
+/// The files are the ones in `examples/`: what a QuantStudio and a plate reader write. The marks are made the
+/// way a person makes them on the screen, by reading the sample and the gene off the file itself.
+fn analyse(store: &mut Store) -> Result<()> {
+    use crate::analysis::{self, Marked};
+    use crate::plugin::{Mark, Plugins};
+    use std::collections::BTreeMap;
+    let plugins = Plugins::load(std::path::Path::new(""));
+    let run_of = |store: &Store, kind: &str| -> Option<(uuid::Uuid, uuid::Uuid)> {
+        store.tracks().iter().find_map(|t| t.nodes.iter().find(|n| n.kind == kind && !n.planned).map(|n| (t.id, n.id)))
+    };
+    let entry = |days| on(days, "SB", "");
+
+    // ---- the qPCR plate: three technical replicates of each cDNA and gene, and a no-template control each
+    if let (Some(plugin), Some((track, node))) = (plugins.get("qpcr"), run_of(store, "qpcr_run")) {
+        let mut sheet = crate::sheet::text(include_bytes!("../../../examples/qpcr-quantstudio.csv"), "csv")?;
+        sheet.name = "qpcr-quantstudio.csv".into();
+        let mut marks = vec![];
+        let mut counted: BTreeMap<(String, String), usize> = BTreeMap::new();
+        for (row, line) in sheet.rows.iter().enumerate() {
+            let (well, gene) = (line.first().cloned().unwrap_or_default(), line.get(2).cloned().unwrap_or_default());
+            let sample = line.get(1).cloned().unwrap_or_default();
+            let a_well =
+                well.len() >= 2 && well.starts_with(|c: char| c.is_ascii_uppercase()) && well[1..].chars().all(|c| c.is_ascii_digit());
+            if gene.is_empty() || sample.is_empty() || !a_well {
+                continue;
+            }
+            if sample == "NTC" {
+                marks.push(Mark { row, col: 4, role: "ntc".into(), values: [("gene".into(), gene)].into() });
+                continue;
+            }
+            let n = counted.entry((sample.clone(), gene.clone())).or_default();
+            *n += 1;
+            let values = [("gene".into(), gene), ("sample".into(), sample), ("replicate".into(), n.to_string())].into();
+            marks.push(Mark { row, col: 4, role: "ct".into(), values });
+        }
+        let settings =
+            [("method".into(), "relative".into()), ("reference_genes".into(), "GAPDH".into()), ("max_spread".into(), "0.5".into())].into();
+        analysis::record(store, track, entry(1), plugin, node, Marked { sheet, marks, settings })?;
+    }
+
+    // ---- the BCA plate: the standards, then each lysate at two dilutions
+    if let (Some(plugin), Some((track, node))) = (plugins.get("bca"), run_of(store, "bca_run")) {
+        let mut sheet = crate::sheet::text(include_bytes!("../../../examples/bca-plate.csv"), "csv")?;
+        sheet.name = "bca-plate.csv".into();
+        let mut marks = vec![];
+        let mut counted: BTreeMap<String, usize> = BTreeMap::new();
+        for (row, line) in sheet.rows.iter().enumerate() {
+            let name = line.get(1).cloned().unwrap_or_default();
+            if line.get(3).and_then(|a| a.parse::<f64>().ok()).is_none() {
+                continue;
+            }
+            if let Some(rest) = name.strip_prefix("STD ") {
+                let conc = rest.split_whitespace().next().unwrap_or("0").to_string();
+                let role = if conc == "0" { "blank" } else { "standard" };
+                marks.push(Mark { row, col: 3, role: role.into(), values: [("conc".into(), conc)].into() });
+            } else if !name.is_empty() {
+                let dilution = line.get(2).cloned().unwrap_or_else(|| "1".into());
+                let n = counted.entry(format!("{name}/{dilution}")).or_default();
+                *n += 1;
+                let values = [("sample".into(), name), ("dilution".into(), dilution), ("replicate".into(), n.to_string())].into();
+                marks.push(Mark { row, col: 3, role: "sample".into(), values });
+            }
+        }
+        let settings = [
+            ("fit".into(), "quadratic".into()),
+            ("unit".into(), "µg/mL".into()),
+            ("target_ug".into(), "20".into()),
+            ("target_volume".into(), "30".into()),
+        ]
+        .into();
+        analysis::record(store, track, entry(1), plugin, node, Marked { sheet, marks, settings })?;
+    }
     Ok(())
 }

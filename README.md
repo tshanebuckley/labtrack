@@ -17,6 +17,7 @@ frozen vials. A desktop app in Rust, with [GPUI](https://gpui.rs).
 | **Plates** | 6, 12, 24 and 48-well plates. Each well has its own conditions, coverslip, and samples taken. |
 | **Fixed & samples** | The fixed organoid inventory (age, collection date, date fixed, conditions), filled in by itself, with every other sample and where it is: storage unit, temperature, box. CSV export. |
 | **Staining** | The staining worksheet, planned and done: slides (any of L, M, R) and coverslips, one sheet for all that are stained alike. Metadata for [recap](https://github.com/tshanebuckley/recap). |
+| **Analyses** | qPCR and BCA plates: the readings as the instrument wrote them, what each cell is, and the charts and tables that come of it. |
 
 | | |
 | --- | --- |
@@ -31,6 +32,42 @@ frozen vials. A desktop app in Rust, with [GPUI](https://gpui.rs).
 - **What is tracked is in JSON files,** conditions in [LabelForge](https://github.com/tshanebuckley/LabelForge)'s own format:
   add a plate size, a lysate or a condition without changing the program ([docs/library.md](docs/library.md)).
 - **Tracking graphs can leave whole:** one or all, as a file another labtrack can bring in. Sending them to a server is planned.
+
+## Analyses
+
+A qPCR plate or a BCA plate is a run of its own, with samples of any study on it. On **Analyses**, pick the run and load the file
+the instrument wrote — `.xlsx`, `.xls`, `.ods`, `.csv`, `.tsv` or `.txt`. The whole file is shown as it came, every row and column,
+so that it can be checked by eye before it is trusted.
+
+Then say what the cells are. Click a cell, or Shift-click to take a run of them, choose what they hold (a Ct, a standard, a blank,
+a no-template control) and fill in the rest. A field that *counts on* numbers the cells 1, 2, 3 in the order they lie: pick the
+three wells of one cDNA and one gene, and they become its technical replicates. The cDNA itself is picked from the samples that
+went into the run, so it brings its conditions with it — one cDNA is one biological replicate.
+
+**qPCR** gives ΔCt against the reference genes, ΔΔCt against a control condition, and the fold change 2^−ΔΔCt; or, with a standard
+curve, copies and the efficiency. The control condition is found by name (Mock, untreated, vehicle…) unless it is set under
+*Settings*, and the conditions that differ between the run's cDNAs make the groups.
+
+**BCA** fits the standards (a straight line or a bending one), takes the blank off every reading, reads each lysate back off the
+curve and multiplies by its dilution. A lysate read at several dilutions is charted at each, so that they can be seen to agree.
+Give a target amount and it says how much of each lysate, and how much buffer, to load.
+
+Each chart has a bar for each condition with its error bar, and a point for every biological replicate. They lie on their side so
+that a condition's name reads straight off the y axis. Every condition is in one graph to begin with; the chips above the charts
+move one into a graph of its own, put it back with others, or hide it. A fold change is drawn in powers of ten, or straight.
+
+*Work it out* only works it out. *Record it* writes an entry holding the file as it was imported, what each cell was said to be,
+the settings, and the answer — so the same numbers can be read again years later, whatever the analysis does by then. Running it
+again records another entry; the first stays.
+
+There are files to try it on in [`examples/`](examples/), which are the ones the demo uses.
+
+### Adding an analysis
+
+An analysis is a WebAssembly module and a YAML declaration in `library/plugins/<id>/` — `plugin.yaml` says what the kinds of
+cell are and what to ask about each, `analysis.wasm` does the arithmetic. labtrack draws the tables and charts it gives back.
+A lab's own go beside the two built in and need no new labtrack; the two here are built from [`plugins/`](plugins/) with
+`plugins/build.sh`.
 
 ## Build and run
 

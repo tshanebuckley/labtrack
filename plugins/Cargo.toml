@@ -1,0 +1,19 @@
+# The analyses that come with labtrack, built for WebAssembly:
+#     ./build.sh        (rustup target add wasm32-unknown-unknown)
+# The built modules are kept in library/plugins/<id>/analysis.wasm, so labtrack builds without this.
+[workspace]
+resolver = "2"
+members = ["bca", "qpcr"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"
+strip = true
+codegen-units = 1

@@ -88,6 +88,20 @@ upgraded; a newer one is refused. Add a step to `MIGRATIONS` to change the schem
 pairing, server or shared file. `vendor/labdomain` is a copy of its Rust crate, so that labtrack builds by itself; once that
 repository is on GitHub, a git dependency with a tag can take its place.
 
+**An analysis is a plugin, and its answer is an entry.** An analysis is a WebAssembly module with a YAML declaration
+(`library/plugins/<id>/`), run by `wasmi` with a fuel limit and an empty linker: no files, no network, no clock. It is given the
+plate as imported, what each cell was marked as, the settings, and the samples that went into the run with their conditions
+(`plugin::Job`); it gives back figures, tables and charts (`plugin::Outcome`), which labtrack draws. Nothing in it can decide
+what is drawn — that keeps a lab's own analysis from needing a new labtrack, and keeps a stray plugin from reaching the data.
+
+`Action::Analysed` holds all three: the file as it came, the marks, and the answer. The answer is kept rather than worked out
+again on opening, because the plugin will change and the numbers in a paper must not. Running it again records another entry;
+the first stays, and a wrong one is corrected like any other.
+
+**One cDNA is one biological replicate.** A run links to the samples on it (`Node::inputs`); `analysis::inputs` resolves each
+link to its own graph and gathers the conditions it was under, so the analysis never asks a person to retype a condition. The
+groups are the conditions that *differ* between the run's samples, unless they are named in the settings.
+
 ## Common changes
 
 - **Something new to record about a condition, a sample, a plate size:** a JSON file, no code
@@ -95,3 +109,5 @@ repository is on GitHub, a git dependency with a tag can take its place.
 - **A new kind of entry:** a variant of `event::Action`, what it does in `Track::apply`, its words in
   `report::says`, and a dialog in `app/src/sheet.rs`. Give new fields `#[serde(default)]`, so that older entries can be read.
 - **A new column in the inventory:** `report::Row` and `report::csv`, then `COLUMNS` in `app/src/samples.rs`.
+- **A new analysis:** a folder in `library/plugins/`, or a crate in `plugins/` for one that ships. The declaration says the kinds
+  of cell (`roles`) and what to ask about each (`fields`); `plugins/build.sh` builds the module. Nothing in the app changes.

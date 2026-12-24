@@ -149,6 +149,11 @@ pub enum Action {
     Retemplated {
         version: u32,
     },
+    /// A run was analysed: the plate as imported, what each cell is, and what came of it.
+    Analysed {
+        node: Uuid,
+        analysis: Box<crate::analysis::Analysis>,
+    },
     /// New vessels or samples from old ones: passage, thawing, fixing, embedding, sectioning, lysing.
     Derived {
         nodes: Vec<NewNode>,

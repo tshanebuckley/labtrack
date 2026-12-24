@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.6.0
+
+- **Analyses.** A new screen. Pick a run, load the file the instrument wrote (`.xlsx`, `.xls`, `.ods`, `.csv`, `.tsv`, `.txt`), and the whole
+  file is shown as it came, every row and column, header block and all.
+- **Marking the cells.** Click a cell, or Shift-click to take a run of them, and say what they are. A field that counts on numbers the cells
+  1, 2, 3 in the order they lie, which is how one cDNA's technical replicates are told apart. A cDNA is picked from the samples that went
+  into the run, so it carries its conditions with it.
+- **qPCR.** ΔCt against the reference genes, ΔΔCt against a control condition, and the fold change 2^−ΔΔCt; or copies and the efficiency from
+  a standard curve. Each cDNA is one biological replicate. The control condition is found by name (Mock, untreated…) unless it is set, and the
+  conditions that differ between the run's cDNAs make the groups.
+- **BCA.** The standards make the curve (straight or bending), the blank comes off every reading, and each lysate's concentration is read back
+  off it and multiplied by its dilution. A lysate read at several dilutions is charted at each, so that they can be seen to agree. With a
+  target amount it also says how much of each lysate, and how much buffer, to load.
+- **Charts.** A bar for each condition with its error bar and a point for every biological replicate, lying on their side so a condition's
+  name can be read off the y axis. One graph to begin with; each condition can be moved to a graph of its own, put back with others, or
+  hidden. A fold change is drawn in powers of ten, or straight.
+- **Analyses are plugins**, WebAssembly modules with a YAML declaration, in `library/plugins/`. A lab's own go beside the two built in, and
+  need no new labtrack. The analysis is recorded as an entry holding the file as imported, what each cell was said to be, and what came of it,
+  so it can be read again years later exactly as it was.
+- Example files to try it on are in `examples/`.
+
 ## 0.5.0
 
 - **GitHub.** Graphs, modules (conditions, vessels, samples) and graph templates are shared through repositories, any number of them, private or

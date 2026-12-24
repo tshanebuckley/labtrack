@@ -30,14 +30,16 @@ pub enum Screen {
     Samples,
     Staining,
     Search,
+    Analysis,
     Settings,
 }
-const SCREENS: [(Screen, &str, &str); 6] = [
+const SCREENS: [(Screen, &str, &str); 7] = [
     (Screen::Tracking, "nav-tracking", "Tracking"),
     (Screen::Plates, "nav-plates", "Plates"),
     (Screen::Samples, "nav-samples", "Fixed & samples"),
     (Screen::Staining, "nav-staining", "Staining"),
     (Screen::Search, "nav-search", "Search"),
+    (Screen::Analysis, "nav-analysis", "Analyses"),
     (Screen::Settings, "nav-settings", "Settings"),
 ];
 
@@ -97,6 +99,8 @@ pub struct Shell {
     pub opened: HashSet<(Uuid, String, NaiveDate)>,
     /// Entries of the selected node's history shown in full.
     pub all_history: bool,
+    /// The Analyses screen: the run being worked on, its readings and its marks.
+    pub work: crate::analysis::Work,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -119,6 +123,7 @@ impl Shell {
         subscriptions.extend(filter.watch(cx));
         subscriptions.extend(search.watch(cx));
         Self::watch_github(window, cx);
+        let work = crate::analysis::Work::new(&folder, window, cx);
         let first = store.tracks().iter().find(|t| t.completed.is_none());
         let track = first.map(|t| t.id);
         let node = first.and_then(|t| t.nodes.first()).map(|n| n.id);
@@ -144,8 +149,14 @@ impl Shell {
             ticked: BTreeSet::new(),
             opened: HashSet::new(),
             all_history: false,
+            work,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Keep a watch alive for as long as the shell is.
+    pub fn keep(&mut self, watch: Subscription) {
+        self._subscriptions.push(watch);
     }
 
     pub fn open(&mut self, screen: Screen, cx: &mut Context<Self>) {
@@ -338,6 +349,7 @@ impl Render for Shell {
             Screen::Samples => self.samples(cx),
             Screen::Staining => self.staining(window, cx),
             Screen::Search => self.search_screen(cx),
+            Screen::Analysis => self.analysis_screen(window, cx),
             Screen::Settings => self.settings(cx),
         };
         div()
@@ -347,6 +359,6 @@ impl Render for Shell {
             .text_color(cx.theme().foreground)
             .child(self.nav(cx))
             .child(div().flex_1().min_w_0().h_full().child(screen))
-            .when(!matches!(self.screen, Screen::Settings), |d| d.child(self.detail(cx)))
+            .when(!matches!(self.screen, Screen::Settings | Screen::Analysis), |d| d.child(self.detail(cx)))
     }
 }

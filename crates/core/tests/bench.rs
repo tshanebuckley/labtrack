@@ -614,7 +614,7 @@ fn everything_can_be_searched() {
         text: String::new(),
         parts: parts.iter().map(|(k, op, v)| Part { key: k.to_string(), op: *op, value: v.to_string() }).collect(),
     };
-    assert_eq!(n(of(&["rna_lysate"])), "7 × RNA lysate");
+    assert_eq!(n(of(&["rna_lysate"])), "10 × RNA lysate");
     // By a condition's fields, together: the strain and the dose of the same infection.
     let kos = having("virus_infection", &[("strain", Op::Is, "kos"), ("moi", Op::Is, "0.10")]);
     assert_eq!(n(Filter { conditions: vec![kos.clone()], ..of(&["slide"]) }), "3 × Slide");
@@ -625,18 +625,18 @@ fn everything_can_be_searched() {
     // Two conditions, and one inside a list (a drug's agents, a panel's stains).
     let drug = having("treatment", &[("name", Op::Contains, "acyclo")]);
     let line = having("cell_line", &[("", Op::Is, "KOLF2.1J")]);
-    assert_eq!(n(Filter { conditions: vec![drug.clone(), line], ..of(&["rna_lysate"]) }), "2 × RNA lysate");
+    assert_eq!(n(Filter { conditions: vec![drug.clone(), line], ..of(&["rna_lysate"]) }), "3 × RNA lysate");
     assert_eq!(n(Filter { conditions: vec![having("panel", &[("target", Op::Is, "SOX2")])], ..Default::default() }), "2 × Slide");
     // A plate: the wells it is true of.
     let wells = Filter { conditions: vec![drug], status: Status::InUse, ..of(&["plate_24"]) };
-    assert_eq!(n(wells), "1 × 24-well plate (5 wells)");
+    assert_eq!(n(wells), "1 × 24-well plate (2 wells)");
     // Codes and days.
     let ids = |c: &str| Filter { codes: c.into(), ..Default::default() };
     assert_eq!(n(ids("RL-2 to RL-4, cv-1; SL-0001")), "3 × RNA lysate, 1 × Coverslip, 1 × Slide");
-    assert_eq!(n(ids("CD")), "7 × cDNA");
+    assert_eq!(n(ids("CD")), "10 × cDNA");
     assert!(find(&s, &ids("RL-1 to SL-4")).is_err());
     let made = Filter { from: Some(days_ago(2)), to: Some(days_ago(2)), ..of(&["sample"]) };
-    assert_eq!(n(made), "7 × cDNA");
+    assert_eq!(n(made), "10 × cDNA");
     let exposed = |day: i64| Filter {
         day: Day::Exposed,
         from: Some(days_ago(day)),
@@ -647,7 +647,7 @@ fn everything_can_be_searched() {
     assert_eq!((n(exposed(12)), n(exposed(8)), n(exposed(13))), ("2 × 6 cm dish".into(), "1 × 6 cm dish".into(), String::new()));
     // A step's own fields; places; studies; words; what is planned.
     let ng = Part { key: "rna".into(), op: Op::AtLeast, value: "500".into() };
-    assert_eq!(n(Filter { fields: vec![ng], ..of(&["cdna"]) }), "7 × cDNA");
+    assert_eq!(n(Filter { fields: vec![ng], ..of(&["cdna"]) }), "10 × cDNA");
     assert_eq!(n(Filter { unit: "ln2-1".into(), box_name: "npc 3".into(), ..Default::default() }), "4 × Frozen vial");
     assert_eq!(n(Filter { studies: Studies::Completed, ..of(&["sample"]) }), "1 × Fixed organoids");
     assert_eq!(n(Filter { words: "zikv pilot".into(), ..of(&["sample"]) }), "1 × Fixed organoids");

@@ -8,6 +8,8 @@ use gpui_kit::*;
 use labtrack_core::{demo, library::Library, store::Store};
 use std::path::{Path, PathBuf};
 
+mod analysis;
+mod chart;
 mod detail;
 mod form;
 mod github;

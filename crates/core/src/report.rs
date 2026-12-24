@@ -285,6 +285,10 @@ pub fn says(t: &Track, e: &crate::event::Event) -> String {
             format!("Done, with {}", inputs.iter().map(|l| l.code.as_str()).collect::<Vec<_>>().join(", "))
         }
         Action::Retemplated { version } => format!("Moved to version {version} of its graph template"),
+        Action::Analysed { node, analysis } => {
+            let code = t.node(*node).map_or("?", |n| n.code.as_str());
+            format!("{code}: {}", crate::analysis::in_short(analysis))
+        }
         Action::Completed => "Study completed".into(),
         Action::Reopened => "Study reopened".into(),
         Action::Stored { nodes, location, .. } => {

@@ -1,0 +1,30 @@
+id: bca_run
+version: 1
+name: BCA plate
+prefix: BC
+form: run
+stored: false
+fields:
+  - key: kit
+    label: Kit
+    type: dropdown
+    allowCustom: true
+    options: [Pierce BCA, Pierce Micro BCA]
+  - key: plate
+    label: Plate
+    type: dropdown
+    allowCustom: true
+    options: [96 wells, 384 wells]
+  - key: reader
+    label: Plate reader
+    type: text
+  - key: wavelength
+    label: Read at
+    type: number
+    units: [nm]
+    default: '562'
+  - key: files
+    label: Where the readings are
+    type: text
+description: One plate of a protein assay, with lysates of any study on it.
+order: 10

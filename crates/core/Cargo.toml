@@ -7,7 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+labtrack-plugin-api = { path = "../plugin-api" }
 chrono = { version = "0.4", features = ["serde"] }
+calamine = { version = "0.40", features = ["dates"] }
 csv = "1"
 # The vocabulary shared with LabelForge (docs/architecture.md): a copy until its repository has a release to name.
 labdomain = { path = "../../vendor/labdomain", features = ["github"] }
@@ -16,6 +18,8 @@ serde-saphyr = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
+# Analyses run in WebAssembly, with nothing but the job they are given (plugin.rs). No "wat": only real modules.
+wasmi = { version = "2", default-features = false, features = ["std", "validate", "stable", "auto-dispatch"] }
 uuid = { version = "1", features = ["v7", "serde"] }
 
 [dev-dependencies]

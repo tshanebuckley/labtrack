@@ -418,6 +418,7 @@ impl Track {
             | Action::Noted { targets } => of(targets),
             Action::Counted { target, .. } => vec![target.node],
             Action::Stored { nodes, .. } => nodes.clone(),
+            Action::Analysed { node, .. } => vec![*node],
             Action::Planned { step, .. } => self.concerned(step),
             Action::Completed | Action::Reopened | Action::Done { .. } | Action::Retemplated { .. } => {
                 self.nodes.iter().filter(|n| n.from.is_empty()).map(|n| n.id).collect()
@@ -508,6 +509,11 @@ impl Track {
             Action::Voided { .. } => {}
             Action::Planned { .. } => refuse!("a plan can't be planned"),
             Action::Retemplated { version } => self.template = *version,
+            Action::Analysed { node, .. } => {
+                if self.node(*node).is_none() {
+                    refuse!("what was analysed isn't there");
+                }
+            }
             Action::Done { fields, detail, inputs } => {
                 let Some(n) = self.nodes.first_mut().filter(|n| n.planned) else { refuse!("it was done already") };
                 (n.planned, n.created, n.by) = (false, when, e.by.clone());

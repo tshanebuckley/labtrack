@@ -29,6 +29,11 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// The entry as it is, for something that is done now and can't be planned.
+    pub(crate) fn draft_for(self, track: Uuid, action: Action) -> Draft {
+        Entry { mode: Mode::Done, ..self }.draft(track, action)
+    }
+
     fn draft(self, track: Uuid, action: Action) -> Draft {
         let (at, plan, action) = match self.mode {
             Mode::Done => (self.at, None, action),

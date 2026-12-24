@@ -1,0 +1,67 @@
+# BCA: protein concentrations from absorbances against a curve of standards. Built from plugins/bca.
+id: bca
+version: 1
+name: BCA protein assay
+description: >-
+  The standards make the curve, the blank is taken off every reading, and each lysate's concentration is read back
+  off the curve and multiplied by its dilution. With a target amount it also says how much of each lysate, and how
+  much buffer, to load.
+for: [bca_run]
+measures: Absorbance
+roles:
+  - id: standard
+    name: Standard
+    description: A dilution of the protein standard (BSA), of a known concentration.
+    color: 3
+    fields:
+      - key: conc
+        label: Concentration
+        kind: number
+        required: true
+        unit: µg/mL
+        help: What is in this well. A series of them makes the curve.
+  - id: sample
+    name: Lysate
+    description: One well of one protein lysate.
+    color: 0
+    fields:
+      - key: sample
+        label: Lysate
+        kind: input
+        required: true
+      - key: dilution
+        label: Diluted
+        kind: number
+        default: "1"
+        help: How many times it was diluted before the well (1 for neat). The concentration is multiplied by this.
+      - key: replicate
+        label: Replicate
+        kind: number
+        sequence: true
+  - id: blank
+    name: Blank
+    description: Buffer with no protein. Its mean is taken off every reading.
+    color: 7
+    fields: []
+settings:
+  - key: fit
+    label: The curve through the standards
+    kind: choice
+    default: quadratic
+    options:
+      - { value: quadratic, name: "Quadratic (BCA bends at the top)" }
+      - { value: linear, name: Straight line }
+  - key: unit
+    label: Unit
+    kind: text
+    default: µg/mL
+  - key: target_ug
+    label: Load this much protein
+    kind: number
+    unit: µg
+    help: Fill this in to get the volume of each lysate to load.
+  - key: target_volume
+    label: In this volume
+    kind: number
+    unit: µL
+    help: With a target amount, labtrack also says how much buffer to add.

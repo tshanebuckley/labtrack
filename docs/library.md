@@ -125,9 +125,3 @@ steps: [coverslip@1, rna_lysate@1, cdna@1, dna_lysate@1]
 
 (Before 0.4 this folder was `tracks/`; files there are still read.)
 
-## recap.json
-
-The metadata recap gets for a stained slide: recap's `field`, and where it is `from`: `slide`, `age_days`,
-`fixed_on`, `stained_on`, `stains`, a condition's id (its text) or `condition.field`. `unit`: only when the value was
-typed in that unit. `dpi` and `hours`: days and hours from that condition to fixation, worked out
-from the entries. A field listed twice takes the first that is known. What isn't known is left out.

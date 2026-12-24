@@ -24,7 +24,7 @@ app (GPUI)  ──►  core (no interface)
 | `query` | Questions about them: the filter above a graph, and the Search screen. |
 | `sync` | Graphs, modules and templates exchanged with repositories on GitHub, and merging. |
 | `share` | Samples as a labdomain document, for the QR codes LabelForge scans. |
-| `report` | The inventory table, CSV, metadata for recap, entries in words. |
+| `report` | The inventory table, CSV, entries in words. |
 
 ## Decisions
 

@@ -15,7 +15,6 @@ module's takes its place; any other adds to it. Then: Settings > Reload the libr
   storage/     the lab's freezers, fridges and tanks (Settings adds these files)
   graphs/      graph templates: what is tracked, and the steps it can take (organoids, qPCR).
                Give a changed one the next version number: graphs keep the version they have.
-  recap.json   which metadata recap gets for a stained slide
 
   modules/     put in by labtrack, each with its own pin.yaml. Leave these to Settings.
 

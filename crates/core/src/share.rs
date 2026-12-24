@@ -1,5 +1,9 @@
 //! Slides and tubes in the vocabulary shared with LabelForge (labdomain): what a QR code on the screen
 //! holds, for LabelForge to print a label for each. What a label looks like is LabelForge's business.
+//!
+//! The same document goes out as a file for a folder of images ([`document`]). labtrack names no program
+//! in it and maps nothing to anyone's field names: it says what a slide is in the shared vocabulary, and
+//! whatever reads it decides what to call those things in its own metadata.
 
 use crate::condition::{each_field, text};
 use crate::event::When;
@@ -127,4 +131,20 @@ fn exposure(x: &Exposure, end: When, lib: &Library) -> labdomain::Exposure {
     }
     // (No text: LabelForge has these conditions, and can put a record it doesn't know into words.)
     labdomain::Exposure { condition: x.condition.clone(), record, text: String::new(), from: Some(when(x.from)), until: x.until.map(when) }
+}
+
+/// The document a QR code holds, as the text of a file, for images rather than a phone.
+///
+/// A microscope writes a folder of images, not one; each item's `code` is the one that appears in its
+/// images' file names (`day79_SL-0004_01.tif`), so whatever reads this can match the two up. It is JSON,
+/// which is also YAML, with a comment at the top for anyone who opens it.
+pub fn document(samples: &[(&Track, &Node)], lib: &Library) -> Result<String> {
+    let doc = labels(samples, lib)?;
+    let body = serde_json::to_string_pretty(&doc).expect("a document is JSON");
+    Ok(format!(
+        "# From labtrack: the document its QR codes hold, in labdomain's vocabulary (lab:{}).\n\
+         # Each item's \"code\" is the one in its images' file names, as in day79_SL-0004_01.tif.\n\
+         # This is JSON, which is also YAML.\n{body}\n",
+        doc.lab
+    ))
 }

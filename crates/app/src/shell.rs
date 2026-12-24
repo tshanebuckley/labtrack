@@ -310,7 +310,7 @@ impl Shell {
         let file = folder.join(format!("{name}_{}", chrono::Local::now().format("%Y-%m-%d_%H%M%S")));
         let file = file.with_extension(match name {
             "graphs" => "json",
-            "recap_metadata" => "yaml",
+            "metadata" => "yaml",
             _ => "csv",
         });
         match std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(&file, text)) {

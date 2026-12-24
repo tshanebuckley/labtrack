@@ -4,7 +4,7 @@ use chrono::NaiveDate;
 use labtrack_core::event::{Action, Target, moment};
 use labtrack_core::library::Library;
 use labtrack_core::make::{self, *};
-use labtrack_core::state::in_short;
+use labtrack_core::state::{Node, Track, in_short};
 use labtrack_core::store::Store;
 use labtrack_core::{Record, demo, report, share};
 use serde_json::{Value, json};
@@ -262,30 +262,42 @@ fn some_or_all_graphs_go_to_another_database() {
     assert!(b.bring_in(bad).unwrap_err().to_string().contains("nothing was brought in"));
 }
 
+/// The metadata file says what a slide is, in labdomain's vocabulary and naming no program. What a
+/// consumer used to be handed ready-made (hours post infection, days post infection) it now works out
+/// for itself, so the test is that everything those were made from is still there to work them out with.
 #[test]
-fn recap_gets_what_is_known() {
+fn the_metadata_file_carries_what_a_slide_is() {
     let (_tmp, mut s, mut lib) = open();
     demo::fill(&mut s, &mut lib, _tmp.path()).unwrap();
     let find = |code: &str| s.tracks().iter().find_map(|t| Some((t, t.nodes.iter().find(|n| n.code == code)?))).unwrap();
-    let get = |code: &str| -> Record {
-        let (t, n) = find(code);
-        report::recap_fields(t, n, &lib).into_iter().collect()
+    let text = share::document(&[find("SL-0001"), find("SL-0004")], &lib).unwrap();
+    let doc: Value = serde_json::from_str(text.lines().filter(|l| !l.starts_with('#')).collect::<String>().as_str()).unwrap();
+    let item = |code: &str| {
+        doc["items"].as_array().unwrap().iter().find(|i| i["code"] == code).unwrap_or_else(|| panic!("{code} is in it")).clone()
     };
-    let slide = get("SL-0004"); // HSV-1 dish, fixed 4 days after infection
-    assert_eq!(slide["viral_strain"], "KOS");
-    assert_eq!(slide["moi"], json!(0.1));
-    assert_eq!(slide["days_post_infection"], 4);
-    assert_eq!(slide["hours_post_infection"], 96);
-    assert_eq!(slide["organoid_age_days"], 71); // day 55 on the 24th day ago, fixed 8 days ago
-    assert!(slide["stains"].as_str().unwrap().contains("ICP8 1:500 Mouse Alexa Fluor 488 Green"));
-    assert!(!slide.contains_key("treatment"));
-    let cover = get("CV-0003"); // well D5: virus and acyclovir
-    assert_eq!(cover["treatment"], "Acyclovir 50 µM");
-    assert!(!cover.contains_key("organoid_age_days") && !cover.contains_key("stains"));
-    let yaml = report::recap_yaml(&[find("SL-0001"), find("SL-0004")], &lib);
-    assert!(yaml.contains("  \"*SL-0004*\":\n    slide: \"SL-0004\"\n    viral_strain: \"KOS\""), "{yaml}");
-    if let Ok(to) = std::env::var("LABTRACK_RECAP_OUT") {
-        std::fs::write(to, yaml).unwrap(); // (to try it on recap itself)
+
+    let slide = item("SL-0004"); // HSV-1 dish, fixed 4 days after infection
+    assert_eq!(slide["age_days"], 71); // day 55 on the 24th day ago, fixed 8 days ago
+    let infection = slide["exposures"].as_array().unwrap().iter().find(|x| x["condition"] == "virus_infection").unwrap().clone();
+    assert_eq!(infection["record"]["strain"], "KOS");
+    assert_eq!(infection["record"]["moi"], json!("0.1"));
+    // Both ends of the four days: when it was infected, and when it was fixed.
+    assert!(infection["from"].as_str().unwrap().starts_with("20"), "{infection}");
+    assert!(slide["fixed"].as_str().unwrap().starts_with("20"), "{slide}");
+    assert!(slide["stains"].to_string().contains("ICP8"), "{slide}");
+
+    // A coverslip from well D5: virus and acyclovir, no organoid age of its own.
+    let text = share::document(&[find("CV-0003")], &lib).unwrap();
+    let doc: Value = serde_json::from_str(text.lines().filter(|l| !l.starts_with('#')).collect::<String>().as_str()).unwrap();
+    let cover = doc["items"][0].clone();
+    assert_eq!(cover["code"], "CV-0003");
+    assert!(cover["exposures"].to_string().contains("Acyclovir"), "{cover}");
+    assert!(cover["age_days"].is_null() && cover["stains"].is_null());
+
+    // It names no program, and nothing is mapped to anyone's field names.
+    let all = text.to_lowercase();
+    for named in ["recap", "iris", "napari", "imagej"] {
+        assert!(!all.contains(named), "the file names {named}");
     }
 }
 
@@ -320,8 +332,11 @@ fn hours_count_and_order_the_day() {
     let track = s.track(t).unwrap();
     let texts: Vec<_> = track.spot(&tube).unwrap().exposures.iter().map(|x| x.name.as_str()).collect();
     assert_eq!(texts, ["Virus infection"]);
-    let fields: Record = report::recap_fields(track, track.node(tube.node).unwrap(), &lib).into_iter().collect();
-    assert_eq!((&fields["hours_post_infection"], &fields["days_post_infection"]), (&json!(4.5), &json!(0)));
+    // The file gives both ends of the four and a half hours, with their times, and not the hours itself.
+    let item = shared(track, track.node(tube.node).unwrap(), &lib);
+    let infection = item["exposures"].as_array().unwrap().iter().find(|x| x["condition"] == "virus_infection").unwrap().clone();
+    assert!(infection["from"].as_str().unwrap().ends_with("T09:30"), "{infection}");
+    assert!(item["fixed"].as_str().unwrap().ends_with("T14:00"), "{item}");
     // Before the dish was there, on the same day:
     let e = apply(&mut s, &lib, t, at(20, "8:00"), "virus_infection", virus("Mock"), vec![source]).unwrap_err().to_string();
     assert!(e.contains("before the start"), "{e}");
@@ -356,8 +371,12 @@ fn entries_of_the_first_version_still_open() {
     // A new entry, with its time, goes on from there.
     let tube = take(&mut b, &lib, t, at(5, "14:00"), fix(&source, 2)).unwrap()[0];
     let track = b.track(t).unwrap();
-    let fields: Record = report::recap_fields(track, track.node(tube).unwrap(), &lib).into_iter().collect();
-    assert!(fields["days_post_infection"] == 4 && !fields.contains_key("hours_post_infection"));
+    // The infection was written before labtrack kept times, so it is a day alone: four days can be
+    // counted from it, and hours cannot, however exact the fixation it is counted to.
+    let item = shared(track, track.node(tube).unwrap(), &lib);
+    let infection = item["exposures"].as_array().unwrap().iter().find(|x| x["condition"] == "virus_infection").unwrap().clone();
+    assert_eq!(infection["from"], json!(days_ago(9).to_string()));
+    assert_eq!(item["fixed"], json!(format!("{}T14:00", days_ago(5))));
 }
 
 #[test]
@@ -695,4 +714,11 @@ fn tables_follow_the_entries_and_the_template_versions() {
     drop(db);
     drop(Store::open(&path).unwrap());
     assert_eq!(all(), first);
+}
+
+/// One sample's entry in the metadata file, as JSON: the same thing a QR code holds.
+fn shared(t: &Track, n: &Node, lib: &Library) -> Value {
+    let text = share::document(&[(t, n)], lib).unwrap();
+    let body: String = text.lines().filter(|l| !l.starts_with('#')).collect();
+    serde_json::from_str::<Value>(&body).unwrap()["items"][0].clone()
 }

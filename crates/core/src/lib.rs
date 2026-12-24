@@ -10,7 +10,7 @@
 //! - [`make`]: the entries for what a person does at the bench (passage, fix, stain).
 //! - [`sync`]: graphs, modules and templates exchanged with repositories on GitHub, and merging.
 //! - [`share`]: slides and tubes in the vocabulary shared with LabelForge.
-//! - [`report`]: tables, CSV, and metadata for recap.
+//! - [`report`]: tables and CSV.
 
 pub mod analysis;
 pub mod condition;

@@ -7,7 +7,6 @@ use std::path::Path;
 
 /// "tracks" is what "graphs" was called before 0.4. A lab's loose files go in these, beside the modules.
 const FOLDERS: [&str; 6] = ["conditions", "vessels", "samples", "graphs", "tracks", "storage"];
-const RECAP: &str = include_str!("../../../library/recap.json");
 
 /// A graph template (`graphs/*.yaml`): what is tracked, and the steps it can take. It has versions: a graph
 /// keeps the one it was started with until someone moves it to another.
@@ -180,20 +179,6 @@ impl StorageUnit {
     }
 }
 
-/// One of recap's metadata fields, and where it comes from (`recap.json`).
-#[derive(Debug, Clone, Deserialize)]
-pub struct RecapField {
-    pub field: String,
-    pub from: String,
-    #[serde(default)]
-    pub unit: Option<String>,
-    #[serde(default)]
-    pub dpi: bool,
-    /// Hours from that condition to fixation, from the entries' times.
-    #[serde(default)]
-    pub hours: bool,
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct Library {
     pub conditions: Vec<Condition>,
@@ -205,7 +190,6 @@ pub struct Library {
     pub tracks: Vec<TrackKind>,
     all_tracks: Vec<TrackKind>,
     pub storage: Vec<StorageUnit>,
-    pub recap: Vec<RecapField>,
     /// Files that could not be used, and why. The rest of the library still works.
     pub problems: Vec<String>,
     /// The modules it was read from, each with what it is pinned to.
@@ -316,7 +300,6 @@ impl Library {
         for (dir, text) in crate::module::carried_library() {
             lib.add(dir, text).unwrap_or_else(|e| panic!("a module labtrack carries: {dir}: {e}"));
         }
-        lib.set_recap(RECAP).expect("built-in recap.json");
         lib.sort();
         lib.look_up();
         lib
@@ -325,8 +308,6 @@ impl Library {
     /// What the installed modules hold, and the lab's own loose files. A folder that isn't there adds nothing.
     pub fn load(folder: &Path) -> Self {
         let mut lib = Self::default();
-        // What recap is told about a slide is labtrack's own mapping, not a module's; the lab can replace it.
-        lib.set_recap(RECAP).expect("recap.json");
         let modules = crate::module::Modules::load(folder);
         lib.problems.extend(modules.problems.iter().cloned());
         for m in &modules.all {
@@ -355,11 +336,6 @@ impl Library {
                     lib.problems.push(format!("{dir}/{}: {e}", file.file_name().unwrap_or_default().to_string_lossy()));
                 }
             }
-        }
-        if let Ok(text) = std::fs::read_to_string(folder.join("recap.json"))
-            && let Err(e) = lib.set_recap(&text)
-        {
-            lib.problems.push(format!("recap.json: {e}"));
         }
         lib.sort();
         lib.look_up();
@@ -408,15 +384,6 @@ impl Library {
             "storage" => put(&mut self.storage, text),
             _ => put(&mut self.all_tracks, text),
         }
-    }
-
-    fn set_recap(&mut self, text: &str) -> Result<(), String> {
-        #[derive(Deserialize)]
-        struct File {
-            fields: Vec<RecapField>,
-        }
-        self.recap = serde_json::from_str::<File>(text).map_err(|e| e.to_string())?.fields;
-        Ok(())
     }
 
     fn sort(&mut self) {

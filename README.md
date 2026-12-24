@@ -16,7 +16,7 @@ frozen vials. A desktop app in Rust, with [GPUI](https://gpui.rs).
 | **Tracking** | The tracking worksheet: source plate, passage plates, fixation. What remains is worked out, not typed. Studies are active or completed; completed ones are out of the way and can be searched. |
 | **Plates** | 6, 12, 24 and 48-well plates. Each well has its own conditions, coverslip, and samples taken. |
 | **Fixed & samples** | The fixed organoid inventory (age, collection date, date fixed, conditions), filled in by itself, with every other sample and where it is: storage unit, temperature, box. CSV export. |
-| **Staining** | The staining worksheet, planned and done: slides (any of L, M, R) and coverslips, one sheet for all that are stained alike. Metadata for [recap](https://github.com/tshanebuckley/recap). |
+| **Staining** | The staining worksheet, planned and done: slides (any of L, M, R) and coverslips, one sheet for all that are stained alike. A metadata file for their images. |
 | **Analyses** | qPCR, BCA and plaque assay plates: the readings as the instrument wrote them, what each cell is, and the charts, figures and tables that come of it. |
 
 | | |
@@ -24,7 +24,7 @@ frozen vials. A desktop app in Rust, with [GPUI](https://gpui.rs).
 | ![Plates](docs/images/plates.png) | ![Staining](docs/images/staining.png) |
 
 - **Every condition has its days and times.** Medium, infection and treatment are applied on a date and withdrawn, or
-  replaced (medium), at a time; recap gets the hours post infection worked out from them. A dish or sample takes its source's conditions with it.
+  replaced (medium), at a time, each with when it began, so that hours or days post infection can be counted from it. A dish or sample takes its source's conditions with it.
 - **Frozen samples say where they are.** Storage units (an ID, a name, a temperature) are added in Settings or on the spot;
   blocks, lysates and vials need a unit and a box.
 - **Mistakes are corrected, not erased.** *Correct* in the history takes an entry back; it stays readable, with the reason.
@@ -196,13 +196,17 @@ The code holds everything about each sample, so nothing goes over a network, and
 on the label, record the staining first. This needs a LabelForge that reads these codes (the change that comes with labtrack 0.3).
 The format is [labdomain](https://github.com/tshanebuckley/labdomain)'s, which other programs can use too.
 
-## With recap
+## A metadata file for a folder of images
 
-1. On **Staining > Stained**, tick the slides and press **Metadata for recap**.
+1. On **Staining > Stained**, tick the slides and press **Metadata file**.
 2. Put each slide's code in its images' file names: `day79_SL-0004_01.tif`.
-3. In recap: `recap metadata import FILE --dry-run`, then without `--dry-run`.
+3. Open the file with whatever reads your images; it matches each item's `code` against those names.
 
-The fields are recap's own (`viral_strain`, `moi`, `organoid_age_days`...); `library/recap.json` says which and from where.
+The file holds the same labdomain document the QR codes do, written as JSON (which is also YAML). labtrack names no
+program in it and maps nothing to anyone's field names: it says what a slide is — its conditions with the time each
+began, when it was fixed, its stains, its age — and whatever reads it decides what to call those things and what to
+work out from them. Hours or days post infection, for instance, are the gap between an infection's `from` and the
+item's `fixed`.
 
 ## Known limitations
 

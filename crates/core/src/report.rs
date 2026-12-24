@@ -1,13 +1,11 @@
-//! What goes out: the inventory table (the "fixed organoid inventory" worksheet), CSV, and the
-//! metadata recap takes for its images.
+//! What goes out: the inventory table (the "fixed organoid inventory" worksheet) and CSV. What a sample
+//! is for another program to read is [`crate::share`]'s, in labdomain's vocabulary.
 
 use crate::condition::{items, text};
 use crate::event::{Class, Place, When};
-use crate::library::Library;
 use crate::state::{Exposure, Node, Track, in_short};
 use crate::{Record, Result};
 use chrono::NaiveDate;
-use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// One sample, as a line of the inventory.
@@ -150,81 +148,6 @@ pub fn csv(rows: &[Row]) -> Result<String> {
     }
     let bytes = out.into_inner().map_err(|e| e.into_error())?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-/// The metadata recap gets for a slide or coverslip, as `library/recap.json` says. Only what is known.
-pub fn recap_fields(t: &Track, n: &Node, lib: &Library) -> Vec<(String, Value)> {
-    let fixed = t.fixation(n.id).map(|f| f.created);
-    let exposures = n.exposures();
-    let mut out = vec![];
-    for f in &lib.recap {
-        let (id, key) = f.from.split_once('.').unwrap_or((&f.from, ""));
-        let of: Vec<&&Exposure> = exposures.iter().filter(|x| x.condition == id && !x.stain).collect();
-        let value = match (id, key) {
-            ("slide", "") => json!(n.code),
-            ("age_days", "") => json!(t.collected(n.id).and_then(|d| t.age(d))),
-            ("fixed_on", "") => json!(fixed.map(|f| f.date)),
-            ("stained_on", "") => json!(n.stains().iter().map(|s| s.from.date).max()),
-            ("stains", "") => json!(n.stains().iter().map(|s| s.detail.as_str()).collect::<Vec<_>>().join("; ")),
-            _ if f.hours => match (of.as_slice(), fixed) {
-                ([one], Some(fixed)) => match fixed.hours_since(one.from) {
-                    Some(h) if h.fract() == 0. => json!(h as i64),
-                    Some(h) => json!((h * 10.).round() / 10.),
-                    None => Value::Null,
-                },
-                _ => Value::Null,
-            },
-            // More than one infection: no single day to count from.
-            _ if f.dpi => match (of.as_slice(), fixed) {
-                ([one], Some(fixed)) => json!((fixed.date - one.from.date).num_days()),
-                _ => Value::Null,
-            },
-            _ => {
-                let unit = |r: &Record| f.unit.as_deref().is_none_or(|u| text(r, &format!("{key}_unit")) == u);
-                let mut values: Vec<String> = of
-                    .iter()
-                    .filter(|x| key.is_empty() || unit(&x.record))
-                    .map(|x| if key.is_empty() { x.detail.clone() } else { text(&x.record, key).to_string() })
-                    .collect();
-                if let Some(a) = t.about.get(id) {
-                    values.push(a.text.clone());
-                }
-                values.retain(|v| !v.is_empty());
-                values.dedup();
-                // One number stays a number ("moi": 0.1); all else is text.
-                match values.as_slice() {
-                    [v] if v.parse::<f64>().is_ok_and(f64::is_finite) => {
-                        v.parse::<i64>().map(Value::from).unwrap_or_else(|_| json!(v.parse::<f64>().unwrap_or_default()))
-                    }
-                    v => json!(v.join("; ")),
-                }
-            }
-        };
-        if !value.is_null() && value != "" && !out.iter().any(|(k, _)| *k == f.field) {
-            out.push((f.field.clone(), value));
-        }
-    }
-    out
-}
-
-/// A file for `recap metadata import`: every image with a slide's code in its file name gets the
-/// slide's metadata ("day79_SL-0004_01.tif").
-pub fn recap_yaml(slides: &[(&Track, &Node)], lib: &Library) -> String {
-    let mut out = String::from(
-        "# From labtrack. In recap: recap metadata import THIS_FILE (--dry-run first shows what it sets).\n\
-         # Each entry is for the images with that slide's code in their file name.\n\
-         recap_metadata: 1\nimages:\n",
-    );
-    for (t, n) in slides {
-        out.push_str(&format!("  {}:\n", json!(format!("*{}*", n.code))));
-        for (k, v) in recap_fields(t, n, lib) {
-            out.push_str(&format!("    {k}: {v}\n")); // (JSON's text and numbers are YAML's too)
-        }
-    }
-    if slides.is_empty() {
-        out.push_str("  {}\n");
-    }
-    out
 }
 
 /// A slide's stains by region, for the staining sheet: (region, its stains). A coverslip has one, "".

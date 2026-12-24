@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.11.0
+
+- **labtrack names no program it hands things to.** `recap.json` and the mapping behind it are gone: labtrack no
+  longer knows another application's field names, nor which of them it wants. What goes out is what a slide *is*,
+  in labdomain's vocabulary — the same document its QR codes hold.
+- **Staining > Stained** keeps its batch export, now *Metadata file*: the labdomain document for the ticked slides,
+  written as JSON (which is also YAML), with each item's `code` the one that appears in its images' file names.
+- Nothing is lost by the change, only moved. Values that were handed over ready-made — hours and days post
+  infection — are now worked out by whatever reads the file, from an exposure's `from` and the item's `fixed`,
+  both of which the document has always carried. The demo's slide still comes to 96 hours.
+- A lab that kept its own `library/recap.json` no longer needs one; the file is ignored.
+
 ## 0.10.1
 
 - **What labtrack carries is read off disk when it is built.** `build.rs` walks `library/modules/` and writes the table

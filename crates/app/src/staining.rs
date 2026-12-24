@@ -1,5 +1,5 @@
 //! The staining worksheet: slides and coverslips to stain, and the stained ones with what is on each
-//! part, where they are, and their metadata for recap.
+//! part, where they are, and a metadata file for their images.
 
 use crate::look::{self, faint};
 use crate::sheet::{Ask, region_letter};
@@ -16,7 +16,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use labtrack_core::condition::text;
 use labtrack_core::event::Action;
-use labtrack_core::report::{self, row, stain_regions};
+use labtrack_core::report::{row, stain_regions};
+use labtrack_core::share;
 use labtrack_core::state::{Node, Plan, Track};
 use uuid::Uuid;
 
@@ -92,8 +93,8 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, window, cx| this.ask(Ask::Stain(ticked.clone()), window, cx)))
             }
             true => {
-                let label = if none { "Metadata for recap".into() } else { format!("Metadata for recap ({})", ticked.len()) };
-                Button::new("recap").primary().small().label(label).disabled(none).on_click(cx.listener(move |this, _, window, cx| {
+                let label = if none { "Metadata file".into() } else { format!("Metadata file ({})", ticked.len()) };
+                Button::new("metadata").primary().small().label(label).disabled(none).on_click(cx.listener(move |this, _, window, cx| {
                     let slides: Vec<(&Track, &Node)> = ticked
                         .iter()
                         .filter_map(|(t, n)| {
@@ -101,8 +102,10 @@ impl Shell {
                             Some((t, t.node(*n)?))
                         })
                         .collect();
-                    let yaml = report::recap_yaml(&slides, &this.lib);
-                    this.export("recap_metadata", &yaml, window, cx);
+                    match share::document(&slides, &this.lib) {
+                        Ok(text) => this.export("metadata", &text, window, cx),
+                        Err(e) => this.say(e.to_string(), window, cx),
+                    }
                 }))
             }
         };
@@ -140,7 +143,7 @@ impl Shell {
             (false, false) => "Tick the slides stained alike and fill in one sheet for all of them.",
             (true, true) => "Nothing stained in the active studies yet.",
             (true, false) => {
-                "Put a slide's code in its images' file names (day79_SL-0004_01.tif): recap then finds the metadata for each image."
+                "Put a slide's code in its images' file names (day79_SL-0004_01.tif): the metadata file then says which images each slide's details are for."
             }
         };
         div()

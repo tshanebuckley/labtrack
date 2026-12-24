@@ -1,0 +1,29 @@
+id: cdna
+version: 1
+name: cDNA
+prefix: CD
+form: tube
+takes: none
+copies: true
+frozen: true
+from: [rna_lysate]
+fields:
+  - key: reaction
+    label: Reaction
+    type: dropdown
+    allowCustom: false
+    options: [+RT, No-RT control]
+    default: +RT
+  - key: kit
+    label: Kit
+    type: text
+  - key: rna
+    label: RNA put in
+    type: number
+    units: [ng, µg]
+  - key: volume
+    label: Volume
+    type: number
+    units: [µL]
+description: Reverse transcribed from an RNA lysate, which can be used again.
+order: 8

@@ -13,7 +13,7 @@ fn rec(v: Value) -> Record {
 /// Some days ago, at the same time each day (an hour before now, so that the last day's isn't in the future).
 fn on(days: i64, by: &str, note: &str) -> Entry {
     let at = chrono::Local::now().fixed_offset() - chrono::Duration::minutes(days * 24 * 60 + 60);
-    Entry { at, by: by.into(), note: note.into() }
+    Entry { at, by: by.into(), note: note.into(), ..Default::default() }
 }
 fn put(unit: &str, box_name: &str, position: &str) -> Option<Put> {
     Some(Put { unit: unit.into(), box_name: box_name.into(), position: position.into() })
@@ -151,6 +151,42 @@ pub fn fill(store: &mut Store, lib: &Library) -> Result<()> {
         ..Default::default()
     };
     take(store, lib, c, on(1, "SB", ""), vials)?;
+
+    // cDNA from the lysates, one of the organoids too, and a qPCR run with both studies in it.
+    let rna = Take { count: Some(1), place: put("FRZ-1", "Lysates 7", ""), ..Take { sample: "rna_lysate".into(), from: one(3), ..Default::default() } };
+    let rna = take(store, lib, t, on(3, "LD", ""), rna)?;
+    let lysates: Vec<Target> = match store.track(c) {
+        Some(c) => c.nodes.iter().filter(|n| n.kind == "rna_lysate").map(|n| Target::node(n.id)).collect(),
+        None => vec![],
+    };
+    let cdna = |from: Vec<Target>| Take {
+        sample: "cdna".into(),
+        from,
+        copies: 1,
+        fields: rec(json!({"reaction": "+RT", "kit": "SuperScript IV", "rna": "500", "rna_unit": "ng"})),
+        place: put("FRZ-1", "cDNA 1", ""),
+        ..Default::default()
+    };
+    let from_cells = take(store, lib, c, on(2, "LD", ""), cdna(lysates))?;
+    let from_organoids = take(store, lib, t, on(2, "LD", ""), cdna(vec![Target::node(rna[0])]))?;
+    let mut inputs: Vec<_> = from_cells.iter().map(|n| (c, *n)).collect();
+    inputs.push((t, from_organoids[0]));
+    let genes = |genes: &str| rec(json!({"targets": genes, "plate": "96 wells", "chemistry": "SYBR Green"}));
+    let first = Run { kind: "qpcr".into(), name: "ICP27 in both models".into(), fields: genes("ICP27, GAPDH"), inputs: inputs.clone() };
+    make::run(store, lib, on(1, "SB", ""), first)?;
+
+    // What is planned: a run, a staining, and the last dish through to blocks.
+    let plan = |days: i64| Entry { mode: Mode::Planned, ..on(-days, "SB", "") };
+    let next = Run { kind: "qpcr".into(), name: "Interferon response".into(), fields: genes("IFNB1, ISG15, GAPDH"), inputs };
+    make::run(store, lib, plan(4), next)?;
+    let ab = |target: &str, host: &str, secondary: &str, color: &str| json!({"target": target, "dilution": "500", "host": host, "secondary": secondary, "color": color});
+    let glia = rec(json!({"name": "Glia", "sections": [
+        {"position": "Left", "stains": [ab("GFAP", "Chicken", "Alexa Fluor 647", "Far red")]},
+        {"position": "Middle", "stains": [ab("IBA1", "Rabbit", "Alexa Fluor 594", "Red")]}]}));
+    stain(store, lib, t, plan(1), "panel", glia, slides.iter().map(|s| Target::node(s[1])).collect())?;
+    let tube = take(store, lib, t, plan(2), Take { place: None, ..fix(3, 2) })?;
+    let block = Take { sample: "oct_block".into(), from: vec![Target::node(tube[0])], count: Some(2), ..Default::default() };
+    take(store, lib, t, plan(4), block)?;
 
     // An earlier study, completed: its slides and tubes are still in the freezer.
     let about = [("organoid_type".into(), rec(json!({"value": "Cerebral"}))), ("cell_line".into(), rec(json!({"value": "WTC-11"})))].into();

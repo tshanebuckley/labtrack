@@ -6,7 +6,7 @@
 
 use crate::{Record, Result, error::refuse, library::Library};
 use chrono::NaiveDate;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 /// The key a condition without fields keeps its one value under.
@@ -35,7 +35,7 @@ pub struct Condition {
     pub replaces: bool,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Field {
     pub key: String,
@@ -62,7 +62,7 @@ pub struct Field {
     pub default: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FieldKind {
     #[default]
@@ -74,7 +74,7 @@ pub enum FieldKind {
 }
 
 /// A known value: in JSON either `"Vehicle"` or `{ "value": "Vehicle", "short": "Veh" }`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Choice {
     pub value: String,
     pub short: Option<String>,

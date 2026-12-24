@@ -3,7 +3,7 @@
 //! graph with the new entry in it, and refuses the entry if the story no longer holds.
 
 use crate::condition::text;
-use crate::event::{About, Action, Class, Event, NewNode, Place, Source, Target, When};
+use crate::event::{About, Action, Class, Event, Link, NewNode, Place, Source, Target, When};
 use crate::{Error, Record, Result, error::refuse, wells};
 use chrono::NaiveDate;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -14,6 +14,8 @@ use uuid::Uuid;
 pub struct Track {
     pub id: Uuid,
     pub kind: String,
+    /// The version of its graph template.
+    pub template: u32,
     pub name: String,
     pub started: NaiveDate,
     pub by: String,
@@ -31,6 +33,23 @@ pub struct Track {
     pub events: Vec<Event>,
     /// Entry -> the correction that voids it.
     pub voided: HashMap<Uuid, Uuid>,
+    /// What is planned and not done yet, the first due first.
+    pub plans: Vec<Plan>,
+    /// The graph as it will be when all that is planned is done; none where nothing is.
+    ahead: Option<Box<Track>>,
+    planning: bool,
+}
+
+/// A step planned (`Action::Planned`).
+#[derive(Debug, Clone)]
+pub struct Plan {
+    pub event: Uuid,
+    pub due: When,
+    pub by: String,
+    pub note: String,
+    pub step: Action,
+    /// Why it can't be done any more as planned.
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -40,8 +59,13 @@ pub struct Node {
     pub class: Class,
     pub kind: String,
     pub kind_name: String,
+    pub version: u32,
     pub label: String,
     pub from: Vec<Source>,
+    /// Samples of other graphs in it.
+    pub inputs: Vec<Link>,
+    /// Not made yet.
+    pub planned: bool,
     pub created: When,
     pub by: String,
     pub passage: Option<u32>,
@@ -94,6 +118,10 @@ pub struct Exposure {
     pub until: Option<When>,
     /// It was applied to what this came from.
     pub inherited: bool,
+    /// Not applied yet.
+    pub planned: bool,
+    /// The plan it carries out.
+    pub plan: Option<Uuid>,
 }
 
 impl Spot {
@@ -180,13 +208,28 @@ impl Track {
                 };
             }
         }
+        // Which entry carries out which plan.
+        let mut done: HashMap<Uuid, Uuid> = HashMap::new();
+        for e in events.iter().filter(|e| !voided.contains_key(&e.id)) {
+            let Some(plan) = e.plan else { continue };
+            if !matches!(known.get(&plan).map(|p| &p.action), Some(Action::Planned { .. })) {
+                refuse!("the plan it carries out isn't there");
+            }
+            if done.insert(plan, e.id).is_some() {
+                refuse!("this plan was carried out already");
+            }
+        }
+        if let Some(plan) = done.keys().find(|p| voided.contains_key(p)) {
+            refuse!("the plan of {} was carried out; take back what was done instead", known[plan].date);
+        }
         let mut live = events.iter().filter(|e| !voided.contains_key(&e.id) && !matches!(e.action, Action::Voided { .. }));
-        let Some((first, Action::TrackStarted { kind, name, day, counted, about, nodes })) = live.next().map(|e| (e, &e.action)) else {
+        let Some((first, Action::TrackStarted { kind, name, day, counted, about, template, due, nodes })) = live.next().map(|e| (e, &e.action)) else {
             refuse!("nothing can be dated before the start of its tracking graph");
         };
         let mut track = Track {
             id: first.track,
             kind: kind.clone(),
+            template: template.unwrap_or(1),
             name: name.clone(),
             started: first.date,
             by: first.by.clone(),
@@ -199,16 +242,84 @@ impl Track {
             index: HashMap::new(),
             events: vec![],
             voided: HashMap::new(),
+            plans: vec![],
+            ahead: None,
+            planning: due.is_some(),
         };
         for n in nodes {
             track.add(n, first)?;
         }
+        track.planning = false;
+        if let Some(due) = due {
+            track.nodes.iter_mut().for_each(|n| n.created = When::from(*due));
+        }
         for e in live {
+            if let Action::Planned { due, step } = &e.action {
+                if done.contains_key(&e.id) {
+                    continue;
+                }
+                if track.completed.is_some() {
+                    refuse!("this study was completed; reopen it first");
+                }
+                let (by, note) = (e.by.clone(), e.note.clone());
+                track.plans.push(Plan { event: e.id, due: When::from(*due), by, note, step: (**step).clone(), problem: None });
+                continue;
+            }
             track.apply(e).map_err(|x| Error::Rule(format!("{}: {x}", e.when())))?;
         }
         track.voided = voided;
+        track.look_ahead();
         track.events = events;
         Ok(track)
+    }
+
+    /// Do what is planned on a copy, so that it can be shown and more planned on it.
+    fn look_ahead(&mut self) {
+        if self.plans.is_empty() {
+            return;
+        }
+        let mut ahead = self.clone();
+        let mut plans = std::mem::take(&mut ahead.plans);
+        ahead.planning = true;
+        plans.sort_by_key(|p| (p.due, p.event));
+        for p in &mut plans {
+            let event = Event {
+                id: p.event,
+                track: self.id,
+                date: p.due.date,
+                at: p.due.at,
+                by: p.by.clone(),
+                note: p.note.clone(),
+                recorded: Default::default(),
+                origin: Uuid::nil(),
+                plan: None,
+                action: p.step.clone(),
+            };
+            let before = ahead.clone();
+            if let Err(e) = ahead.apply(&event) {
+                p.problem = Some(e.to_string());
+                ahead = before;
+            }
+        }
+        self.plans = plans;
+        self.ahead = Some(Box::new(ahead));
+    }
+
+    /// The graph with what is planned in it (`Node::planned`, `Exposure::planned`).
+    pub fn ahead(&self) -> &Track {
+        self.ahead.as_deref().unwrap_or(self)
+    }
+    /// A vessel or sample, or one that is planned.
+    pub fn node_or_planned(&self, id: Uuid) -> Option<&Node> {
+        self.node(id).or_else(|| self.ahead().node(id))
+    }
+    /// The plan that makes a node.
+    pub fn plan_of(&self, node: Uuid) -> Option<&Plan> {
+        self.plans.iter().find(|p| p.step.new_nodes().iter().any(|n| n.id == node))
+    }
+    /// The plans about a node: what makes it, and what is to be done to it.
+    pub fn plans_about(&self, node: Uuid) -> Vec<&Plan> {
+        self.plans.iter().filter(|p| self.concerned(&p.step).contains(&node)).collect()
     }
 
     pub fn node(&self, id: Uuid) -> Option<&Node> {
@@ -263,8 +374,11 @@ impl Track {
     }
     /// The nodes an entry is about.
     pub fn concerns(&self, e: &Event) -> Vec<Uuid> {
+        self.concerned(&e.action)
+    }
+    fn concerned(&self, action: &Action) -> Vec<Uuid> {
         let of = |t: &[Target]| t.iter().map(|t| t.node).collect();
-        match &e.action {
+        match action {
             Action::TrackStarted { nodes, .. } | Action::Derived { nodes, .. } => {
                 nodes.iter().flat_map(|n| std::iter::once(n.id).chain(n.from.iter().map(|s| s.target.node))).collect()
             }
@@ -274,7 +388,8 @@ impl Track {
             | Action::Noted { targets } => of(targets),
             Action::Counted { target, .. } => vec![target.node],
             Action::Stored { nodes, .. } => nodes.clone(),
-            Action::Completed | Action::Reopened => self.nodes.iter().filter(|n| n.from.is_empty()).map(|n| n.id).collect(),
+            Action::Planned { step, .. } => self.concerned(step),
+            Action::Completed | Action::Reopened | Action::Done { .. } | Action::Retemplated { .. } => self.nodes.iter().filter(|n| n.from.is_empty()).map(|n| n.id).collect(),
             Action::Voided { .. } => vec![],
         }
     }
@@ -302,6 +417,7 @@ impl Track {
         if self.index.contains_key(&new.id) {
             refuse!("{} is there already", new.code);
         }
+        let planned = self.planning;
         let mut exposures: Vec<Exposure> = vec![];
         for s in &new.from {
             // (Taking the last ones may have ended the source an instant ago: it is read here all the same.)
@@ -310,7 +426,7 @@ impl Track {
             };
             for x in &spot.exposures {
                 if !exposures.iter().any(|y| y.event == x.event) {
-                    exposures.push(Exposure { inherited: true, ..x.clone() });
+                    exposures.push(Exposure { inherited: true, planned, ..x.clone() });
                 }
             }
         }
@@ -327,8 +443,11 @@ impl Track {
             class: new.class,
             kind: new.kind.clone(),
             kind_name: new.kind_name.clone(),
+            version: new.version,
             label: new.label.clone(),
             from: new.from.clone(),
+            inputs: new.inputs.clone(),
+            planned,
             created: e.when(),
             by: e.by.clone(),
             passage: new.passage,
@@ -352,7 +471,17 @@ impl Track {
         match &e.action {
             Action::TrackStarted { .. } => refuse!("a tracking graph starts once"),
             Action::Voided { .. } => {}
+            Action::Planned { .. } => refuse!("a plan can't be planned"),
+            Action::Retemplated { version } => self.template = *version,
+            Action::Done { fields, detail, inputs } => {
+                let Some(n) = self.nodes.first_mut().filter(|n| n.planned) else { refuse!("it was done already") };
+                (n.planned, n.created, n.by) = (false, when, e.by.clone());
+                (n.fields, n.detail, n.inputs) = (fields.clone(), detail.clone(), inputs.clone());
+            }
             Action::Completed => {
+                if !self.plans.is_empty() || self.nodes.first().is_some_and(|n| n.planned) {
+                    refuse!("something is still planned. Do it, or drop the plan, first");
+                }
                 let growing: Vec<&str> =
                     self.nodes.iter().filter(|n| n.class == Class::Vessel && n.active()).map(|n| n.code.as_str()).collect();
                 if !growing.is_empty() {
@@ -371,6 +500,7 @@ impl Track {
                     refuse!("choose what it is applied to");
                 }
                 for t in targets {
+                    let planned = self.planning;
                     let spot = self.active(t)?;
                     if *replaces {
                         let before = spot.exposures.iter_mut().filter(|x| x.condition == *condition && x.until.is_none());
@@ -388,13 +518,15 @@ impl Track {
                         from: when,
                         until: None,
                         inherited: false,
+                        planned,
+                        plan: e.plan,
                     });
                 }
             }
             Action::Withdrawn { applied, targets } => {
                 for t in targets {
                     let name = self.code(t);
-                    match self.active(t)?.exposures.iter_mut().find(|x| x.event == *applied && x.until.is_none()) {
+                    match self.active(t)?.exposures.iter_mut().find(|x| (x.event == *applied || x.plan == Some(*applied)) && x.until.is_none()) {
                         Some(x) => x.until = Some(when),
                         None => refuse!("{name} is not under that condition at that time"),
                     }

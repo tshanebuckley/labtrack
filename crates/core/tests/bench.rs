@@ -19,7 +19,7 @@ fn days_ago(n: i64) -> NaiveDate {
 /// At noon, some days ago; today, now.
 fn on(days: i64) -> Entry {
     let at = if days == 0 { chrono::Local::now().fixed_offset() } else { moment(days_ago(days), "12:00").unwrap() };
-    Entry { at, by: "SB".into(), note: String::new() }
+    Entry { at, by: "SB".into(), ..Default::default() }
 }
 fn at(days: i64, time: &str) -> Entry {
     Entry { at: moment(days_ago(days), time).unwrap(), ..on(days) }
@@ -258,7 +258,7 @@ fn some_or_all_graphs_go_to_another_database() {
     // Someone changed the file: nothing is brought in.
     let mut bad = send(&a, None);
     let bundle: &mut labtrack_core::store::Bundle = &mut bad;
-    bundle.graphs[0].events[1].by = "XX".into();
+    bundle.graphs.iter_mut().find(|g| g.events.len() > 1).unwrap().events[1].by = "XX".into();
     assert!(b.bring_in(bad).unwrap_err().to_string().contains("nothing was brought in"));
 }
 
@@ -452,4 +452,241 @@ fn labels_for_labelforge_hold_every_detail() {
         let slides = share::labels(&find(&["SL-0001", "SL-0004", "SL-0005", "CV-0001"]), &lib).unwrap();
         std::fs::write(format!("{dir}/slides.txt"), slides.codes().unwrap().join("\n")).unwrap();
     }
+}
+
+fn planned(days: i64) -> Entry {
+    let at = chrono::Local::now().fixed_offset() + chrono::Duration::days(days);
+    Entry { at, by: "SB".into(), mode: Mode::Planned, ..Default::default() }
+}
+
+#[test]
+fn a_plan_changes_nothing_until_it_is_done() {
+    let (tmp, mut s, lib) = open();
+    let (t, dish) = organoids(&mut s, &lib, 6);
+    // A chain, each step on what the one before will make.
+    let tube = take(&mut s, &lib, t, planned(1), fix(&dish, 4)).unwrap()[0];
+    let block = |n| Take { sample: "oct_block".into(), from: vec![Target::node(tube)], count: Some(n), ..Default::default() };
+    assert!(take(&mut s, &lib, t, planned(2), block(5)).unwrap_err().to_string().contains("4 left"));
+    let blocks = take(&mut s, &lib, t, planned(2), block(4)).unwrap();
+    let g = s.track(t).unwrap();
+    assert_eq!((left(&s, t, &dish), g.nodes.len(), g.ahead().nodes.len(), g.plans.len()), (Some(6), 1, 3, 2));
+    assert_eq!(g.ahead().spot(&dish).unwrap().count, Some(2));
+    let code = g.ahead().node(tube).unwrap().code.clone();
+    // Its code is taken: nothing else gets it.
+    assert_ne!(s.next_codes("FX", 1)[0], code);
+    assert!(make::complete(&mut s, t, on(0), true).unwrap_err().to_string().contains("planned"));
+    assert_eq!(left(&s, t, &dish), Some(6), "nothing was discarded");
+
+    // Done out of order, then in order and with a change: 3, not 4.
+    let plans: Vec<Uuid> = s.track(t).unwrap().plans.iter().map(|p| p.event).collect();
+    let store_in = |b: &str| Changes { place: put("FRZ-1", b), ..Default::default() };
+    let early = carry_out(&mut s, &lib, t, on(0), plans[1], store_in("OCT 1")).unwrap_err().to_string();
+    assert!(early.contains(&code), "{early} {code}");
+    let three = Changes { counts: [(tube, 3)].into(), ..Default::default() };
+    carry_out(&mut s, &lib, t, at(1, "10:00"), plans[0], three).unwrap();
+    let g = s.track(t).unwrap();
+    assert_eq!((left(&s, t, &dish), g.node(tube).unwrap().count(), &g.node(tube).unwrap().code), (Some(3), Some(3), &code));
+    // The next one no longer fits (it wants 4): it says so, and can be done with what there is.
+    assert!(g.plans[0].problem.as_ref().unwrap().contains("3 left"));
+    assert!(carry_out(&mut s, &lib, t, on(0), plans[0], Changes::default()).unwrap_err().to_string().contains("already"));
+    assert!(carry_out(&mut s, &lib, t, on(0), plans[1], store_in("")).unwrap_err().to_string().contains("box"));
+    let two = Changes { counts: [(blocks[0], 2)].into(), ..store_in("OCT 1") };
+    carry_out(&mut s, &lib, t, on(0), plans[1], two).unwrap();
+    let g = s.track(t).unwrap();
+    assert_eq!((g.plans.len(), g.node(blocks[0]).unwrap().location.as_str()), (0, "FRZ-1 (-80 °C), box OCT 1"));
+
+    // Taking back what was done brings the plan back; a plan that was done can't be dropped, another can.
+    assert!(s.void(t, plans[1], "SB", "no").unwrap_err().to_string().contains("carried out"));
+    let stored = s.track(t).unwrap().events.iter().rfind(|e| matches!(e.action, Action::Stored { .. })).unwrap().id;
+    s.void(t, stored, "SB", "wrong box").unwrap();
+    let done = s.track(t).unwrap().events.iter().find(|e| e.plan == Some(plans[1])).unwrap().id;
+    s.void(t, done, "SB", "not yet").unwrap();
+    assert_eq!(s.track(t).unwrap().plans.len(), 1);
+    s.void(t, plans[1], "SB", "dropped").unwrap();
+    assert_eq!(s.track(t).unwrap().plans.len(), 0);
+    drop(s);
+    assert_eq!(Store::open(&tmp.path().join("labtrack.db")).unwrap().track(t).unwrap().nodes.len(), 2);
+}
+
+#[test]
+fn a_planned_stain_and_drug_are_done_with_changes() {
+    let (_tmp, mut s, lib) = open();
+    let (t, plate) = culture(&mut s, &lib, "row A", "row A");
+    let w = vec![Target::well(plate, "A1"), Target::well(plate, "A2")];
+    let infect = apply(&mut s, &lib, t, planned(1), "virus_infection", virus("Zika virus"), w.clone()).unwrap();
+    make::other(&mut s, t, planned(3), Action::Withdrawn { applied: infect, targets: w[..1].to_vec() }).unwrap();
+    assert!(s.track(t).unwrap().spot(&w[0]).unwrap().exposures.is_empty());
+    let end = s.track(t).unwrap().plans[1].event;
+    let hsv = Changes { record: Some(virus("Herpes simplex virus 1")), ..Default::default() };
+    carry_out(&mut s, &lib, t, on(2), infect, hsv).unwrap();
+    // The end was planned for the plan; it ends what was really applied.
+    carry_out(&mut s, &lib, t, on(1), end, Changes::default()).unwrap();
+    let g = s.track(t).unwrap();
+    let x = |i: usize| &g.spot(&w[i]).unwrap().exposures[0];
+    assert_eq!((x(0).text.as_str(), x(0).until.is_some(), x(1).until.is_some()), ("HSV1 KOS MOI 0.1", true, false));
+    let says = report::says(g, g.events.iter().find(|e| e.id == infect).unwrap());
+    assert!(says.starts_with("Planned for ") && says.contains("Zika"), "{says}");
+}
+
+#[test]
+fn one_run_has_cdna_of_several_studies() {
+    let (_tmp, mut s, lib) = open();
+    let (a, plate) = culture(&mut s, &lib, "row A", "none");
+    let (b, dish) = organoids(&mut s, &lib, 6);
+    let rna = |from: Target| Take {
+        sample: "rna_lysate".into(),
+        from: vec![from],
+        count: Some(2),
+        place: put("FRZ-1", "R"),
+        ..Default::default()
+    };
+    let one = take(&mut s, &lib, a, on(5), rna(Target::well(plate, "A1"))).unwrap()[0];
+    let two = take(&mut s, &lib, b, on(5), rna(dish)).unwrap()[0];
+    let cdna = |from: Uuid, last| Take {
+        sample: "cdna".into(),
+        from: vec![Target::node(from)],
+        copies: 1,
+        last,
+        place: put("FRZ-1", "C"),
+        ..Default::default()
+    };
+    let c1 = take(&mut s, &lib, a, on(4), cdna(one, false)).unwrap()[0];
+    let c2 = take(&mut s, &lib, b, on(4), cdna(two, true)).unwrap()[0];
+    // One lysate can be used again; the other was marked as used up.
+    assert!(s.track(a).unwrap().node(one).unwrap().active() && !s.track(b).unwrap().node(two).unwrap().active());
+    let later = take(&mut s, &lib, a, planned(1), cdna(one, false)).unwrap()[0];
+
+    let new = |inputs: Vec<(Uuid, Uuid)>| Run { kind: "qpcr".into(), name: "Run".into(), fields: rec(json!({"targets": "ICP27"})), inputs };
+    assert!(run(&mut s, &lib, on(1), new(vec![(a, one)])).unwrap_err().to_string().contains("can't go in"));
+    assert!(run(&mut s, &lib, on(1), new(vec![(a, later)])).unwrap_err().to_string().contains("planned"));
+    let r = run(&mut s, &lib, on(1), new(vec![(a, c1), (b, c2)])).unwrap();
+    let node = &s.track(r).unwrap().nodes[0];
+    assert_eq!((node.code.as_str(), node.inputs.len(), node.inputs[1].study.as_str()), ("QP-0001", 2, "T"));
+    assert_eq!(s.runs_of(c2).iter().map(|t| t.id).collect::<Vec<_>>(), [r]);
+
+    // Planned with cDNA that isn't made yet; done without it.
+    let p = run(&mut s, &lib, planned(2), new(vec![(a, c1), (a, later)])).unwrap();
+    assert!(s.track(p).unwrap().nodes[0].planned);
+    let fields = rec(json!({"targets": "ICP27, GAPDH"}));
+    assert!(run_done(&mut s, &lib, p, on(0), fields.clone(), &[(a, c1), (a, later)]).unwrap_err().to_string().contains("only planned"));
+    run_done(&mut s, &lib, p, on(0), fields, &[(a, c1)]).unwrap();
+    let node = &s.track(p).unwrap().nodes[0];
+    assert_eq!((node.planned, node.inputs.len(), node.detail.as_str()), (false, 1, "Genes: ICP27, GAPDH"));
+
+    // A run goes to another computer by itself: it still says what was in it.
+    let (_other, mut o, _) = open();
+    o.bring_in(s.bundle(Some(&[r]))).unwrap();
+    assert_eq!(o.track(r).unwrap().nodes[0].inputs[0].code, "CD-0001");
+}
+
+#[test]
+fn a_graph_keeps_its_template_until_it_is_moved() {
+    let (tmp, mut s, mut lib) = open();
+    let (t, plate) = culture(&mut s, &lib, "row A", "none");
+    // As a graph of labtrack 0.3 is: version 1, without cDNA.
+    make::retemplate(&mut s, &lib, t, on(9), 1).unwrap();
+    let rna = Take { sample: "rna_lysate".into(), from: vec![Target::well(plate, "A1")], place: put("FRZ-1", "R"), ..Default::default() };
+    let rna = take(&mut s, &lib, t, on(5), rna).unwrap()[0];
+    let cdna =
+        Take { sample: "cdna".into(), from: vec![Target::node(rna)], copies: 1, place: put("FRZ-1", "C"), ..Default::default() };
+    assert!(take(&mut s, &lib, t, on(4), cdna.clone()).is_err());
+    make::retemplate(&mut s, &lib, t, on(4), 2).unwrap();
+    take(&mut s, &lib, t, on(3), cdna).unwrap();
+    assert!(make::retemplate(&mut s, &lib, t, on(1), 7).unwrap_err().to_string().contains("no version 7"));
+    drop(s);
+    let mut s = Store::open(&tmp.path().join("labtrack.db")).unwrap();
+    s.settle(&mut lib).unwrap();
+    assert_eq!((lib.problems.len(), s.track(t).unwrap().template), (0, 2));
+}
+
+#[test]
+fn everything_can_be_searched() {
+    use labtrack_core::query::*;
+    let (_tmp, mut s, lib) = open();
+    demo::fill(&mut s, &lib).unwrap();
+    let n = |f: Filter| in_words(&count(&find(&s, &f).unwrap()));
+    let of = |kinds: &[&str]| Filter { kinds: kinds.iter().map(|k| k.to_string()).collect(), ..Default::default() };
+    let having = |condition: &str, parts: &[(&str, Op, &str)]| Having {
+        condition: condition.into(),
+        text: String::new(),
+        parts: parts.iter().map(|(k, op, v)| Part { key: k.to_string(), op: *op, value: v.to_string() }).collect(),
+    };
+    assert_eq!(n(of(&["rna_lysate"])), "7 × RNA lysate");
+    // By a condition's fields, together: the strain and the dose of the same infection.
+    let kos = having("virus_infection", &[("strain", Op::Is, "kos"), ("moi", Op::Is, "0.10")]);
+    assert_eq!(n(Filter { conditions: vec![kos.clone()], ..of(&["slide"]) }), "3 × Slide");
+    assert_eq!(n(Filter { conditions: vec![having("virus_infection", &[("moi", Op::AtLeast, "0.2")])], ..of(&["sample"]) }), "1 × Fixed organoids");
+    // Two conditions, and one inside a list (a drug's agents, a panel's stains).
+    let drug = having("treatment", &[("name", Op::Contains, "acyclo")]);
+    let line = having("cell_line", &[("", Op::Is, "KOLF2.1J")]);
+    assert_eq!(n(Filter { conditions: vec![drug.clone(), line], ..of(&["rna_lysate"]) }), "2 × RNA lysate");
+    assert_eq!(n(Filter { conditions: vec![having("panel", &[("target", Op::Is, "SOX2")])], ..Default::default() }), "2 × Slide");
+    // A plate: the wells it is true of.
+    let wells = Filter { conditions: vec![drug], status: Status::InUse, ..of(&["plate_24"]) };
+    assert_eq!(n(wells), "1 × 24-well plate (5 wells)");
+    // Codes and days.
+    let ids = |c: &str| Filter { codes: c.into(), ..Default::default() };
+    assert_eq!(n(ids("RL-2 to RL-4, cv-1; SL-0001")), "3 × RNA lysate, 1 × Coverslip, 1 × Slide");
+    assert_eq!(n(ids("CD")), "7 × cDNA");
+    assert!(find(&s, &ids("RL-1 to SL-4")).is_err());
+    let made = Filter { from: Some(days_ago(2)), to: Some(days_ago(2)), ..of(&["sample"]) };
+    assert_eq!(n(made), "7 × cDNA");
+    let exposed = |day: i64| Filter {
+        day: Day::Exposed,
+        from: Some(days_ago(day)),
+        to: Some(days_ago(day)),
+        conditions: vec![having("treatment", &[])],
+        ..of(&["dish_6cm"])
+    };
+    assert_eq!((n(exposed(12)), n(exposed(8)), n(exposed(13))), ("2 × 6 cm dish".into(), "1 × 6 cm dish".into(), String::new()));
+    // A step's own fields; places; studies; words; what is planned.
+    let ng = Part { key: "rna".into(), op: Op::AtLeast, value: "500".into() };
+    assert_eq!(n(Filter { fields: vec![ng], ..of(&["cdna"]) }), "7 × cDNA");
+    assert_eq!(n(Filter { unit: "ln2-1".into(), box_name: "npc 3".into(), ..Default::default() }), "4 × Frozen vial");
+    assert_eq!(n(Filter { studies: Studies::Completed, ..of(&["sample"]) }), "1 × Fixed organoids");
+    assert_eq!(n(Filter { words: "zikv pilot".into(), ..of(&["sample"]) }), "1 × Fixed organoids");
+    assert_eq!(n(Filter { words: "100%".into(), ..Default::default() }), "");
+    let plans = Filter { status: Status::Planned, ..Default::default() };
+    let mut p: Vec<_> = count(&find(&s, &plans).unwrap()).into_iter().map(|c| c.kind_name).collect();
+    p.sort();
+    assert_eq!(p, ["Fixed organoids", "OCT block", "qPCR run"]);
+    // Kept under a name.
+    save(&s, "KOS slides", Some(Filter { conditions: vec![kos], ..of(&["slide"]) })).unwrap();
+    assert_eq!(find(&s, &saved(&s)[0].filter).unwrap().len(), 3);
+    save(&s, "kos slides", None).unwrap();
+    assert!(saved(&s).is_empty());
+}
+
+#[test]
+fn tables_follow_the_entries_and_the_template_versions() {
+    let (tmp, mut s, _) = open();
+    let mut lib = Library::built_in();
+    lib.storage = demo::units();
+    demo::fill(&mut s, &lib).unwrap();
+    let path = tmp.path().join("labtrack.db");
+    drop(s);
+    let dump = |sql: &str| -> Vec<String> {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let mut q = db.prepare(sql).unwrap();
+        let n = q.column_count();
+        let rows = q.query_map([], |r| Ok((0..n).map(|i| format!("{:?}", r.get_ref(i).unwrap())).collect::<Vec<_>>().join("|"))).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    let all = || {
+        ["graphs", "nodes", "spots", "exposures", "sources", "inputs", "about", "step_cdna", "step_rna_lysate"]
+            .map(|t| {
+                let mut rows = dump(&format!("SELECT * FROM {t}"));
+                rows.sort();
+                rows
+            })
+            .concat()
+    };
+    let first = all();
+    assert_eq!(dump("SELECT reaction, rna, rna_unit FROM step_cdna_v1 LIMIT 1").len(), 1);
+    // Tables of another labtrack are made anew, and come out the same.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("UPDATE meta SET value = '0' WHERE key = 'tables'; DELETE FROM nodes; DROP TABLE inputs").unwrap();
+    drop(db);
+    drop(Store::open(&path).unwrap());
+    assert_eq!(all(), first);
 }

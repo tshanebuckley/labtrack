@@ -1,0 +1,29 @@
+id: qpcr_run
+version: 1
+name: qPCR run
+prefix: QP
+form: run
+stored: false
+fields:
+  - key: targets
+    label: Genes
+    type: text
+    placeholder: e.g. ICP27, GAPDH
+  - key: plate
+    label: Plate
+    type: dropdown
+    allowCustom: true
+    options: [96 wells, 384 wells]
+  - key: chemistry
+    label: Chemistry
+    type: dropdown
+    allowCustom: true
+    options: [SYBR Green, TaqMan]
+  - key: instrument
+    label: Instrument
+    type: text
+  - key: files
+    label: Where the results are
+    type: text
+description: One run on the instrument, with cDNA from any study.
+order: 9

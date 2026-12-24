@@ -1,0 +1,14 @@
+id: oct_block
+version: 1
+name: OCT block
+prefix: BL
+form: block
+takes: count
+from: [fixed_organoids]
+fields:
+  - key: orientation
+    label: Orientation / position
+    type: text
+description: Fixed organoids embedded in OCT.
+frozen: true
+order: 1

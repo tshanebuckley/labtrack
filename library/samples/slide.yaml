@@ -1,0 +1,23 @@
+id: slide
+version: 1
+name: Slide
+prefix: SL
+form: slide
+takes: none
+copies: true
+stain: panel
+regions: [Left, Middle, Right]
+from: [oct_block]
+fields:
+  - key: thickness
+    label: Section thickness
+    type: number
+    units:
+      - value: µm
+        short: µm
+    default: '20'
+  - key: per_section
+    label: Number per section
+    type: number
+description: Sections cut from a block onto a slide.
+order: 2

@@ -1,0 +1,9 @@
+# 2: RNA lysates go on to cDNA (which goes into a qPCR run, a graph of its own).
+id: culture
+version: 2
+name: Cell culture
+passages: true
+about: [cell_line, cell_type]
+vessel: flask_t75
+steps: [coverslip@1, protein_lysate@1, rna_lysate@1, imaging@1, frozen_vial@1, cdna@1]
+order: 1

@@ -1,0 +1,17 @@
+id: imaging
+version: 1
+name: Imaging
+prefix: IM
+form: image
+takes: none
+stored: false
+from: [vessel]
+fields:
+  - key: microscope
+    label: Microscope
+    type: text
+  - key: files
+    label: Where the images are
+    type: text
+description: Live images taken; the culture goes on.
+order: 6

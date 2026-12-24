@@ -12,6 +12,7 @@ csv = "1"
 # The vocabulary shared with LabelForge (docs/architecture.md): a copy until its repository has a release to name.
 labdomain = { path = "../../vendor/labdomain" }
 rusqlite = { version = "0.37", features = ["bundled", "backup"] }
+serde-saphyr = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"

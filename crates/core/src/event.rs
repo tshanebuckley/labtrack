@@ -27,6 +27,9 @@ pub struct Event {
     pub recorded: DateTime<Utc>,
     /// The database it was first recorded in.
     pub origin: Uuid,
+    /// The plan this carries out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Uuid>,
     #[serde(flatten)]
     pub action: Action,
 }
@@ -36,6 +39,12 @@ pub struct Event {
 pub struct When {
     pub date: NaiveDate,
     pub at: Option<DateTime<FixedOffset>>,
+}
+
+impl From<DateTime<FixedOffset>> for When {
+    fn from(at: DateTime<FixedOffset>) -> Self {
+        Self { date: at.date_naive(), at: Some(at) }
+    }
 }
 
 impl When {
@@ -98,6 +107,7 @@ pub struct Draft {
     pub at: DateTime<FixedOffset>,
     pub by: String,
     pub note: String,
+    pub plan: Option<Uuid>,
     pub action: Action,
 }
 
@@ -115,7 +125,29 @@ pub enum Action {
         counted: bool,
         #[serde(default)]
         about: BTreeMap<String, About>,
+        /// The version of the graph template. None: before labtrack 0.4, which had one (version 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        template: Option<u32>,
+        /// Planned for then (a qPCR run): it hasn't happened until a `Done`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        due: Option<DateTime<FixedOffset>>,
         nodes: Vec<NewNode>,
+    },
+    /// What is going to be done. It changes nothing until an entry carries it out (`Event::plan`); what it makes
+    /// has its ids and codes already, so that more can be planned on it.
+    Planned {
+        due: DateTime<FixedOffset>,
+        step: Box<Action>,
+    },
+    /// What the graph started with (a qPCR run) was planned, and is done now: as planned, or with these changes.
+    Done {
+        fields: Record,
+        detail: String,
+        inputs: Vec<Link>,
+    },
+    /// Moved to another version of its graph template.
+    Retemplated {
+        version: u32,
     },
     /// New vessels or samples from old ones: passage, thawing, fixing, embedding, sectioning, lysing.
     Derived {
@@ -245,10 +277,16 @@ pub struct NewNode {
     #[serde(rename = "type")]
     pub kind: String,
     pub kind_name: String,
+    /// The version of a sample's definition (its table has that version's fields).
+    #[serde(default = "first", skip_serializing_if = "is_first")]
+    pub version: u32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub from: Vec<Source>,
+    /// Samples of other graphs in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<Link>,
     /// How many, where they are counted (a plate has them per well).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
@@ -264,6 +302,26 @@ pub struct NewNode {
     /// Taking it was the fixation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fixes: bool,
+}
+
+fn first() -> u32 {
+    1
+}
+fn is_first(v: &u32) -> bool {
+    *v == 1
+}
+
+/// A sample of another graph, and what it was then, so that it can be read without that graph.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Link {
+    pub track: Uuid,
+    pub node: Uuid,
+    pub code: String,
+    #[serde(default)]
+    pub study: String,
+    /// What it is of and was exposed to.
+    #[serde(default)]
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -294,6 +352,7 @@ impl Action {
     pub fn new_nodes(&self) -> &[NewNode] {
         match self {
             Action::TrackStarted { nodes, .. } | Action::Derived { nodes, .. } => nodes,
+            Action::Planned { step, .. } => step.new_nodes(),
             _ => &[],
         }
     }

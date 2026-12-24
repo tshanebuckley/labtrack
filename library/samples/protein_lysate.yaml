@@ -1,0 +1,21 @@
+id: protein_lysate
+version: 1
+name: Protein lysate
+prefix: PL
+form: tube
+takes: count
+pool: true
+from: [vessel]
+fields:
+  - key: buffer
+    label: Lysis buffer
+    type: dropdown
+    allowCustom: true
+    options: [RIPA, Laemmli]
+  - key: volume
+    label: Volume
+    type: number
+    units: [µL, mL]
+description: Protein lysate for Western blot or similar.
+frozen: true
+order: 4

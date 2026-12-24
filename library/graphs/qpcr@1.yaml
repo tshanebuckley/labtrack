@@ -1,0 +1,7 @@
+# A run is a graph of its own, so that cDNA from any number of studies can go into it.
+id: qpcr
+version: 1
+name: qPCR
+starts: qpcr_run
+inputs: [cdna]
+order: 2

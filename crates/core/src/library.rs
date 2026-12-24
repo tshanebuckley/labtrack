@@ -6,25 +6,29 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::Path;
 
 macro_rules! built_in {
-    ($($dir:literal: $($file:literal),+;)+) => {
-        &[$($(($dir, $file, include_str!(concat!("../../../library/", $dir, "/", $file, ".json"))),)+)+]
+    ($($dir:literal $ext:literal: $($file:literal),+;)+) => {
+        &[$($(($dir, $file, include_str!(concat!("../../../library/", $dir, "/", $file, ".", $ext))),)+)+]
     };
 }
 const BUILT_IN: &[(&str, &str, &str)] = built_in! {
-    "conditions": "medium", "virus_infection", "treatment", "agent", "cell_line", "cell_type", "organoid_type", "panel", "section", "antibody_stain";
-    "vessels": "dish_10cm", "dish_6cm", "dish_35mm", "plate_6", "plate_12", "plate_24", "plate_48", "flask_t25", "flask_t75", "flask_t175";
-    "samples": "fixed_organoids", "oct_block", "slide", "coverslip", "protein_lysate", "rna_lysate", "imaging", "frozen_vial";
-    "tracks": "organoid", "culture";
+    "conditions" "json": "medium", "virus_infection", "treatment", "agent", "cell_line", "cell_type", "organoid_type", "panel", "section", "antibody_stain";
+    "vessels" "yaml": "dish_10cm", "dish_6cm", "dish_35mm", "plate_6", "plate_12", "plate_24", "plate_48", "flask_t25", "flask_t75", "flask_t175";
+    "samples" "yaml": "fixed_organoids", "oct_block", "slide", "coverslip", "protein_lysate", "rna_lysate", "imaging", "frozen_vial", "cdna", "qpcr_run";
+    "graphs" "yaml": "organoid@1", "organoid@2", "culture@1", "culture@2", "qpcr@1";
 };
-const FOLDERS: [&str; 5] = ["conditions", "vessels", "samples", "tracks", "storage"];
+/// "tracks" is what "graphs" was called before 0.4.
+const FOLDERS: [&str; 6] = ["conditions", "vessels", "samples", "graphs", "tracks", "storage"];
 const RECAP: &str = include_str!("../../../library/recap.json");
 
-/// What a tracking graph is of (`tracks/*.json`).
-#[derive(Debug, Clone, Default, Deserialize)]
+/// A graph template (`graphs/*.yaml`): what is tracked, and the steps it can take. It has versions: a graph
+/// keeps the one it was started with until someone moves it to another.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TrackKind {
     pub id: String,
     pub name: String,
+    #[serde(default = "one")]
+    pub version: u32,
     /// Things are counted (organoids in a dish): what is moved or fixed is taken off what remains.
     pub counted: bool,
     /// It has an age in days ("Day" on the worksheet).
@@ -34,7 +38,53 @@ pub struct TrackKind {
     pub about: Vec<String>,
     /// The vessel offered first.
     pub vessel: String,
+    /// What can be taken: names of `samples` files ("cdna@1"; without a number, the latest), or whole definitions.
+    /// None listed: every sample that fits.
+    pub steps: Vec<Step>,
+    /// The sample it starts with, where it isn't a culture (a qPCR run).
+    pub starts: Option<String>,
+    /// Samples of other graphs that go into it.
+    pub inputs: Vec<String>,
     pub order: i64,
+}
+fn one() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum Step {
+    Named(String),
+    Whole(Box<Sample>),
+}
+
+impl TrackKind {
+    /// Its steps, once the library has looked them up.
+    pub fn samples(&self) -> impl Iterator<Item = &Sample> {
+        self.steps.iter().filter_map(|s| match s {
+            Step::Whole(s) => Some(s.as_ref()),
+            Step::Named(_) => None,
+        })
+    }
+    pub fn sample(&self, id: &str) -> Option<&Sample> {
+        self.samples().find(|s| s.id == id)
+    }
+    /// What can be taken from a vessel (`from`: "vessel") or a sample (its id).
+    pub fn samples_from(&self, from: &str) -> Vec<&Sample> {
+        self.samples().filter(|s| s.from.iter().any(|f| f == from)).collect()
+    }
+    /// What makes it another template: all but how it is described and listed.
+    fn essence(&self) -> serde_json::Value {
+        let mut v = serde_json::to_value(self).unwrap_or_default();
+        let plain = |v: &mut serde_json::Value| {
+            for key in ["description", "order"] {
+                v.as_object_mut().map(|o| o.remove(key));
+            }
+        };
+        plain(&mut v);
+        v["steps"].as_array_mut().into_iter().flatten().for_each(plain);
+        v
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -46,7 +96,7 @@ pub enum Form {
     Plate,
 }
 
-/// What cultures grow in (`vessels/*.json`).
+/// What cultures grow in (`vessels/*.yaml`).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Vessel {
@@ -62,7 +112,7 @@ pub struct Vessel {
     pub order: i64,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Takes {
     /// Nothing: the source goes on as it was (imaging, sections off a block).
@@ -74,15 +124,17 @@ pub enum Takes {
     All,
 }
 
-/// What can be taken from a culture or another sample (`samples/*.json`).
-#[derive(Debug, Clone, Default, Deserialize)]
+/// What can be taken from a culture or another sample (`samples/*.yaml`). A change to what is asked is a new version.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Sample {
     pub id: String,
+    #[serde(default = "one")]
+    pub version: u32,
     pub name: String,
     pub description: String,
     pub prefix: String,
-    /// How it is drawn: tube, block, slide, coverslip, image.
+    /// How it is drawn: tube, block, slide, coverslip, image, run.
     pub form: String,
     /// What it is taken from: "vessel" or sample ids.
     pub from: Vec<String>,
@@ -157,8 +209,12 @@ pub struct RecapField {
 pub struct Library {
     pub conditions: Vec<Condition>,
     pub vessels: Vec<Vessel>,
+    /// The latest version of each, and all there are.
     pub samples: Vec<Sample>,
+    all_samples: Vec<Sample>,
+    /// Graph templates, their steps looked up: the latest version of each, and all there are.
     pub tracks: Vec<TrackKind>,
+    all_tracks: Vec<TrackKind>,
     pub storage: Vec<StorageUnit>,
     pub recap: Vec<RecapField>,
     /// Files that could not be used, and why. The rest of the library still works.
@@ -167,6 +223,9 @@ pub struct Library {
 
 trait Entry: DeserializeOwned {
     fn id(&self) -> &str;
+    fn version(&self) -> u32 {
+        1
+    }
     fn check(&self) -> Result<(), String> {
         Ok(())
     }
@@ -192,6 +251,9 @@ impl Entry for Sample {
     fn id(&self) -> &str {
         &self.id
     }
+    fn version(&self) -> u32 {
+        self.version
+    }
     fn check(&self) -> Result<(), String> {
         check_prefix(&self.prefix)
     }
@@ -199,6 +261,17 @@ impl Entry for Sample {
 impl Entry for TrackKind {
     fn id(&self) -> &str {
         &self.id
+    }
+    fn version(&self) -> u32 {
+        self.version
+    }
+    fn check(&self) -> Result<(), String> {
+        for step in &self.steps {
+            if let Step::Whole(s) = step {
+                s.check()?;
+            }
+        }
+        Ok(())
     }
 }
 impl Entry for StorageUnit {
@@ -224,12 +297,20 @@ fn check_prefix(p: &str) -> Result<(), String> {
 }
 
 fn put<T: Entry>(list: &mut Vec<T>, text: &str) -> Result<(), String> {
-    let new: T = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+    let text = text.trim_start_matches('\u{feff}');
+    // (JSON is read as such: YAML's readers differ on its fine points.)
+    let new: T = match text.trim_start().starts_with('{') {
+        true => serde_json::from_str(text).map_err(|e| e.to_string())?,
+        false => serde_saphyr::from_str(text).map_err(|e| e.to_string())?,
+    };
     if new.id().is_empty() {
         return Err("it has no \"id\"".into());
     }
+    if new.version() == 0 {
+        return Err("version: 1 or more".into());
+    }
     new.check()?;
-    match list.iter_mut().find(|x| x.id() == new.id()) {
+    match list.iter_mut().find(|x| x.id() == new.id() && x.version() == new.version()) {
         Some(old) => *old = new,
         None => list.push(new),
     }
@@ -240,10 +321,11 @@ impl Library {
     pub fn built_in() -> Self {
         let mut lib = Self::default();
         for (dir, name, text) in BUILT_IN {
-            lib.add(dir, text).unwrap_or_else(|e| panic!("built-in {dir}/{name}.json: {e}"));
+            lib.add(dir, text).unwrap_or_else(|e| panic!("built-in {dir}/{name}: {e}"));
         }
         lib.set_recap(RECAP).expect("built-in recap.json");
         lib.sort();
+        lib.look_up();
         lib
     }
 
@@ -252,7 +334,7 @@ impl Library {
         let mut lib = Self::built_in();
         for dir in FOLDERS {
             let Ok(files) = std::fs::read_dir(folder.join(dir)) else { continue };
-            let mut files: Vec<_> = files.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
+            let mut files: Vec<_> = files.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "json" || e == "yaml" || e == "yml")).collect();
             files.sort();
             for file in files {
                 let done = std::fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|t| lib.add(dir, &t));
@@ -267,13 +349,14 @@ impl Library {
             lib.problems.push(format!("recap.json: {e}"));
         }
         lib.sort();
+        lib.look_up();
         lib.check_links();
         lib
     }
 
     /// Make the lab's folder, with a note on how to use it.
     pub fn prepare(folder: &Path) -> std::io::Result<()> {
-        for dir in FOLDERS {
+        for dir in FOLDERS.iter().filter(|d| **d != "tracks") {
             std::fs::create_dir_all(folder.join(dir))?;
         }
         std::fs::write(folder.join("README.txt"), include_str!("../../../library/README.txt"))
@@ -283,9 +366,9 @@ impl Library {
         match dir {
             "conditions" => put(&mut self.conditions, text),
             "vessels" => put(&mut self.vessels, text),
-            "samples" => put(&mut self.samples, text),
+            "samples" => put(&mut self.all_samples, text),
             "storage" => put(&mut self.storage, text),
-            _ => put(&mut self.tracks, text),
+            _ => put(&mut self.all_tracks, text),
         }
     }
 
@@ -300,9 +383,71 @@ impl Library {
 
     fn sort(&mut self) {
         self.vessels.sort_by_key(|v| v.order);
-        self.samples.sort_by_key(|s| s.order);
-        self.tracks.sort_by_key(|t| t.order);
+        self.all_samples.sort_by_key(|s| (s.order, s.version));
+        self.all_tracks.sort_by_key(|t| (t.order, t.version));
         self.storage.sort_by_key(|u| u.id.to_lowercase());
+    }
+
+    /// Give each graph template its steps' definitions, and find the latest versions.
+    fn look_up(&mut self) {
+        fn latest<T: Entry + Clone>(all: &[T]) -> Vec<T> {
+            let newest = |x: &&T| !all.iter().any(|y| y.id() == x.id() && y.version() > x.version());
+            all.iter().filter(newest).cloned().collect()
+        }
+        self.samples = latest(&self.all_samples);
+        let mut problems = vec![];
+        for t in &mut self.all_tracks {
+            if t.steps.is_empty() && t.starts.is_none() {
+                let fits = |s: &&Sample| {
+                    !s.from.is_empty() && (s.for_tracks.is_empty() || s.for_tracks.contains(&t.id))
+                };
+                t.steps = self.samples.iter().filter(fits).map(|s| Step::Whole(Box::new(s.clone()))).collect();
+            }
+            // What it starts with is one of its steps, so that the template says all there is to it.
+            if let Some(first) = t.starts.clone().filter(|f| t.sample(f).is_none()) {
+                t.steps.push(Step::Named(first));
+            }
+            let title = format!("graph {}, version {}", t.id, t.version);
+            t.steps.retain_mut(|step| {
+                let Step::Named(name) = step else { return true };
+                let (id, version) = match name.split_once('@') {
+                    Some((id, v)) => (id, v.parse::<u32>().ok()),
+                    None => (name.as_str(), self.samples.iter().find(|s| s.id == *name).map(|s| s.version)),
+                };
+                match self.all_samples.iter().find(|s| s.id == id && Some(s.version) == version) {
+                    Some(s) => *step = Step::Whole(Box::new(s.clone())),
+                    None => {
+                        problems.push(format!("{title}: steps names a sample {name:?} that isn't there"));
+                        return false;
+                    }
+                }
+                true
+            });
+        }
+        self.problems.extend(problems);
+        self.tracks = latest(&self.all_tracks);
+    }
+
+    /// Use the templates graphs were started with, as they were then: a file that changed since without a new
+    /// version number is named, and doesn't change them.
+    pub fn adopt(&mut self, kept: Vec<TrackKind>) {
+        for old in kept {
+            match self.all_tracks.iter_mut().find(|t| t.id == old.id && t.version == old.version) {
+                Some(now) if now.essence() == old.essence() => {}
+                Some(now) => {
+                    self.problems.push(format!(
+                        "graph {}, version {}: it (or one of its steps) changed, but graphs were started with this version. They keep it as \
+                         it was. Give the changed one a new version number to use it.",
+                        old.id, old.version
+                    ));
+                    *now = old;
+                }
+                None => self.all_tracks.push(old),
+            }
+        }
+        self.all_tracks.sort_by_key(|t| (t.order, t.version));
+        let all = &self.all_tracks;
+        self.tracks = all.iter().filter(|t| !all.iter().any(|o| o.id == t.id && o.version > t.version)).cloned().collect();
     }
 
     /// Names in one file that no other file has.
@@ -316,7 +461,7 @@ impl Library {
                 }
             }
         }
-        for s in &self.samples {
+        for s in &self.all_samples {
             if let Some(id) = s.stain.as_deref().filter(|id| self.condition(id).is_none()) {
                 missing.push(format!("sample {}: stain names a condition {id:?} that isn't there", s.id));
             }
@@ -324,9 +469,20 @@ impl Library {
                 missing.push(format!("sample {}: from names a sample {id:?} that isn't there", s.id));
             }
         }
-        for t in &self.tracks {
+        for t in &self.all_tracks {
             for id in t.about.iter().filter(|c| self.condition(c).is_none()) {
-                missing.push(format!("track {}: about names a condition {id:?} that isn't there", t.id));
+                missing.push(format!("graph {}: about names a condition {id:?} that isn't there", t.id));
+            }
+        }
+        for t in &self.all_tracks {
+            for id in t.starts.iter().chain(&t.inputs).filter(|s| self.sample(s).is_none()) {
+                missing.push(format!("graph {}: names a sample {id:?} that isn't there", t.id));
+            }
+        }
+        for s in &self.samples {
+            let used = self.all_tracks.iter().any(|t| t.sample(&s.id).is_some() || t.starts.as_ref() == Some(&s.id));
+            if !used {
+                missing.push(format!("sample {}: no graph lists it in its steps, so it can't be taken", s.id));
             }
         }
         self.problems.extend(missing);
@@ -359,8 +515,21 @@ impl Library {
     pub fn sample(&self, id: &str) -> Option<&Sample> {
         self.samples.iter().find(|s| s.id == id)
     }
+    /// The latest version of a graph template.
     pub fn track(&self, id: &str) -> Option<&TrackKind> {
         self.tracks.iter().find(|t| t.id == id)
+    }
+    pub fn template(&self, id: &str, version: u32) -> Option<&TrackKind> {
+        self.all_tracks.iter().find(|t| t.id == id && t.version == version)
+    }
+    /// A sample as one of its versions has it: the library's, or that of a graph that was started with it.
+    pub fn sample_version(&self, id: &str, version: u32) -> Option<&Sample> {
+        let is = |s: &&Sample| s.id == id && s.version.max(1) == version;
+        self.all_tracks.iter().flat_map(|t| t.samples()).find(is).or_else(|| self.all_samples.iter().find(is))
+    }
+    /// The versions of a graph template, the oldest first.
+    pub fn versions(&self, id: &str) -> Vec<u32> {
+        self.all_tracks.iter().filter(|t| t.id == id).map(|t| t.version).collect()
     }
 
     /// Conditions that can be applied to a culture: all but parts of others (an agent), those asked for
@@ -374,12 +543,6 @@ impl Library {
 
     pub fn vessels_for(&self, track: &str) -> Vec<&Vessel> {
         self.vessels.iter().filter(|v| v.for_tracks.is_empty() || v.for_tracks.iter().any(|t| t == track)).collect()
-    }
-
-    /// Samples that can be taken from a vessel (`from`: "vessel") or a sample (its id).
-    pub fn samples_from(&self, from: &str, track: &str) -> Vec<&Sample> {
-        let fits = |s: &&Sample| s.from.iter().any(|f| f == from) && (s.for_tracks.is_empty() || s.for_tracks.iter().any(|t| t == track));
-        self.samples.iter().filter(fits).collect()
     }
 }
 
@@ -396,10 +559,36 @@ mod tests {
         assert_eq!(ids, ["medium", "virus_infection", "treatment"]);
         // every file of the library folder is built in
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
-        for dir in ["conditions", "vessels", "samples", "tracks"] {
+        for dir in ["conditions", "vessels", "samples", "graphs"] {
             let n = std::fs::read_dir(root.join(dir)).unwrap().count();
             assert_eq!(n, BUILT_IN.iter().filter(|b| b.0 == dir).count(), "{dir}");
         }
+    }
+
+    #[test]
+    fn graph_templates_have_versions() {
+        let tmp = tempfile::tempdir().unwrap();
+        Library::prepare(tmp.path()).unwrap();
+        let steps = |lib: &Library, v| lib.template("culture", v).unwrap().samples().map(|s| s.id.clone()).collect::<Vec<_>>();
+        let lib = Library::load(tmp.path());
+        assert_eq!((lib.versions("culture"), lib.track("culture").unwrap().version), (vec![1, 2], 2));
+        assert!(!steps(&lib, 1).contains(&"cdna".into()) && steps(&lib, 2).contains(&"cdna".into()));
+        // The lab's own: a new version with a step written out in it, and a changed step under its old number.
+        std::fs::write(
+            tmp.path().join("graphs/culture@3.yaml"),
+            "id: culture\nversion: 3\nname: Cell culture\nabout: [cell_line]\nsteps:\n  - rna_lysate@1\n  - id: dna\n    name: DNA\n    prefix: DN\n    from: [vessel]\n    fields: [{key: kit, label: Kit}]\n",
+        )
+        .unwrap();
+        let mut new = Library::load(tmp.path());
+        assert_eq!(new.problems, Vec::<String>::new());
+        assert_eq!(steps(&new, 3), ["rna_lysate", "dna"]);
+        let kept = serde_json::to_string(lib.template("culture", 1).unwrap()).unwrap();
+        let mut kept: TrackKind = serde_json::from_str(&kept).unwrap();
+        new.adopt(vec![kept.clone()]);
+        assert_eq!(new.problems, Vec::<String>::new());
+        kept.passages = false;
+        new.adopt(vec![kept]);
+        assert!(new.problems[0].contains("new version number") && !new.template("culture", 1).unwrap().passages);
     }
 
     #[test]
@@ -417,7 +606,7 @@ mod tests {
         assert_eq!(lib.vessel("plate_96").unwrap().cols, 12);
         assert_eq!(lib.vessel("plate_6").unwrap().name, "Our 6-well");
         assert!(lib.applicable().iter().any(|c| c.id == "genotype"));
-        assert_eq!(lib.problems.len(), 3, "{:?}", lib.problems);
+        assert_eq!(lib.problems.len(), 4, "{:?}", lib.problems);
     }
 
     #[test]

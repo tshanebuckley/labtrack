@@ -1,0 +1,7 @@
+id: plate_12
+name: 12-well plate
+prefix: P
+form: plate
+rows: 3
+cols: 4
+order: 22

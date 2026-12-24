@@ -6,7 +6,8 @@
 //! To change the schema, add a step to `MIGRATIONS`; never change one that was released.
 
 use crate::event::{Action, Draft, Event};
-use crate::{Result, error::refuse, state::Track};
+use crate::library::{Library, TrackKind};
+use crate::{Result, error::refuse, state::Track, tables};
 use chrono::{Local, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,11 @@ const MIGRATIONS: &[&str] = &[
     -- the number keeps labtrack 0.1, which can't read them, from opening the file.
     CREATE INDEX events_date ON events (date);
 ",
+    "
+    -- 3 (labtrack 0.4): plans, runs, and the graph templates that graphs were started with. The tables made
+    -- from the entries (tables.rs) are not here: they are made again whenever they are out of date.
+    CREATE TABLE templates (id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (id, version));
+",
 ];
 
 pub struct Store {
@@ -44,6 +50,7 @@ pub struct Store {
     /// This database's own id, on every event recorded here.
     pub origin: Uuid,
     tracks: Vec<Track>,
+    templates: Vec<TrackKind>,
 }
 
 /// Tracking graphs as a file: whole histories, to bring into another labtrack or a server.
@@ -52,6 +59,9 @@ pub struct Bundle {
     pub labtrack_graphs: u32,
     pub exported: chrono::DateTime<Utc>,
     pub graphs: Vec<Graph>,
+    /// The templates they were started with (since 3).
+    #[serde(default)]
+    pub templates: Vec<TrackKind>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Graph {
@@ -59,8 +69,8 @@ pub struct Graph {
     pub name: String,
     pub events: Vec<Event>,
 }
-/// 2 (labtrack 0.2): times, places, completed studies. Files of version 1 are read too.
-const BUNDLE: u32 = 2;
+/// 2 (labtrack 0.2): times, places, completed studies. 3 (0.4): plans, runs, templates. Older files are read too.
+const BUNDLE: u32 = 3;
 
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
@@ -93,7 +103,57 @@ impl Store {
         }
         let mut tracks = by_track.values().map(|e| Track::replay(e)).collect::<Result<Vec<_>>>()?;
         sort(&mut tracks);
-        Ok(Store { db, path: path.into(), origin, tracks })
+        let mut templates = vec![];
+        {
+            let mut all = db.prepare("SELECT body FROM templates ORDER BY id, version")?;
+            for body in all.query_map([], |r| r.get::<_, String>(0))? {
+                templates.push(serde_json::from_str(&body?)?);
+            }
+        }
+        let store = Store { db, path: path.into(), origin, tracks, templates };
+        tables::bring_up_to_date(&store.db, &store.tracks, &store.templates)?;
+        Ok(store)
+    }
+
+    /// Keep the templates the graphs here use, and give the library those it no longer has (or has changed).
+    /// To be called once the library is read.
+    pub fn settle(&mut self, lib: &mut Library) -> Result<()> {
+        let mut used: Vec<(String, u32)> = self.tracks.iter().map(|t| (t.kind.clone(), t.template)).collect();
+        used.sort();
+        used.dedup();
+        for (kind, version) in used {
+            if let Some(t) = lib.template(&kind, version) {
+                self.keep_template(t)?;
+            }
+        }
+        lib.adopt(self.templates.clone());
+        Ok(())
+    }
+
+    /// Remember a template as it is now. The first one with a number stays.
+    pub fn keep_template(&mut self, t: &TrackKind) -> Result<()> {
+        if self.templates.iter().any(|k| k.id == t.id && k.version == t.version) {
+            return Ok(());
+        }
+        let tx = self.db.transaction()?;
+        tx.execute("INSERT INTO templates VALUES (?1, ?2, ?3)", params![t.id, t.version, serde_json::to_string(t)?])?;
+        self.templates.push(t.clone());
+        tables::add_steps(&tx, &self.templates)?;
+        for track in self.tracks.iter().filter(|g| g.kind == t.id) {
+            tables::write(&tx, track, &self.templates)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// For questions in SQL about the tables made from the entries (see tables.rs).
+    pub(crate) fn db(&self) -> &Connection {
+        &self.db
+    }
+
+    /// The runs a sample went into (or is planned for).
+    pub fn runs_of(&self, node: Uuid) -> Vec<&Track> {
+        self.tracks.iter().filter(|t| t.nodes.iter().any(|n| n.inputs.iter().any(|l| l.node == node))).collect()
     }
 
     pub fn path(&self) -> &Path {
@@ -140,6 +200,7 @@ impl Store {
             note: draft.note.trim().into(),
             recorded: Utc::now(),
             origin: self.origin,
+            plan: draft.plan,
             action: draft.action,
         };
         let id = event.id;
@@ -152,7 +213,7 @@ impl Store {
         if why.trim().is_empty() {
             refuse!("Say why (it is kept with the entry)");
         }
-        let draft = Draft { track, at: Local::now().fixed_offset(), by: by.into(), note: why.into(), action: Action::Voided { event } };
+        let draft = Draft { track, at: Local::now().fixed_offset(), by: by.into(), note: why.into(), plan: None, action: Action::Voided { event } };
         self.record(draft)
             .map_err(|e| crate::Error::Rule(format!("It can't be taken back: {e}. If later entries depend on it, take those back first.")))
     }
@@ -162,10 +223,15 @@ impl Store {
         let mut events = self.track(track).map(|t| t.events.clone()).unwrap_or_default();
         events.extend(new.iter().cloned());
         let replayed = Track::replay(&events)?;
+        // A plan that can't be done is refused; one that can't be any more, after something else, is kept and says why.
+        if let Some(problem) = replayed.plans.iter().filter(|p| new.iter().any(|e| e.id == p.event)).find_map(|p| p.problem.as_ref()) {
+            refuse!("{problem}");
+        }
         let tx = self.db.transaction()?;
         for e in &new {
             insert(&tx, e)?;
         }
+        tables::write(&tx, &replayed, &self.templates)?;
         tx.commit()?;
         self.keep(replayed);
         Ok(())
@@ -180,8 +246,10 @@ impl Store {
     /// Some or all graphs (None), whole.
     pub fn bundle(&self, ids: Option<&[Uuid]>) -> Bundle {
         let wanted = self.tracks.iter().filter(|t| ids.is_none_or(|ids| ids.contains(&t.id)));
+        let used = |k: &&TrackKind| wanted.clone().any(|t| t.kind == k.id && t.template == k.version);
+        let templates = self.templates.iter().filter(used).cloned().collect();
         let graphs = wanted.map(|t| Graph { id: t.id, name: t.name.clone(), events: t.events.clone() }).collect();
-        Bundle { labtrack_graphs: BUNDLE, exported: Utc::now(), graphs }
+        Bundle { labtrack_graphs: BUNDLE, exported: Utc::now(), graphs, templates }
     }
 
     /// Bring graphs in. What is here already is skipped, so the same file, or a later one of the same
@@ -210,9 +278,15 @@ impl Store {
                 added.extend(events.drain(before..));
             }
         }
+        for t in &bundle.templates {
+            self.keep_template(t)?;
+        }
         let tx = self.db.transaction()?;
         for e in &added {
             insert(&tx, e)?;
+        }
+        for t in &replayed {
+            tables::write(&tx, t, &self.templates)?;
         }
         tx.commit()?;
         replayed.into_iter().for_each(|t| self.keep(t));

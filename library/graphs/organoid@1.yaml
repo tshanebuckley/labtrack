@@ -1,0 +1,10 @@
+# Organoids as in labtrack 0.1 to 0.3. Graphs keep the version they were started with.
+id: organoid
+version: 1
+name: Organoids
+counted: true
+age: true
+about: [organoid_type, cell_line]
+vessel: dish_10cm
+steps: [fixed_organoids@1, oct_block@1, slide@1, coverslip@1, protein_lysate@1, rna_lysate@1, imaging@1]
+order: 0

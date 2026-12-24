@@ -1,10 +1,11 @@
 //! labtrack's core: what is tracked, the rules, and how it is stored. No interface: everything the
 //! app does can be done from here (see docs/architecture.md).
 //!
-//! - [`library`]: what can be tracked and recorded, read from JSON files (conditions as in LabelForge).
+//! - [`library`]: what can be tracked and recorded, read from files (conditions as in LabelForge).
 //! - [`event`]: what happened, one dated entry at a time. Entries are never changed.
 //! - [`state`]: how things are now, worked out from the events; every rule is checked there.
 //! - [`store`]: the SQLite file, and tracking graphs in and out of it.
+//! - [`tables`]: SQL tables made from the entries, by the graph templates; [`query`]: questions about them.
 //! - [`make`]: the entries for what a person does at the bench (passage, fix, stain).
 //! - [`share`]: slides and tubes in the vocabulary shared with LabelForge.
 //! - [`report`]: tables, CSV, and metadata for recap.
@@ -18,7 +19,9 @@ pub mod make;
 pub mod report;
 pub mod share;
 pub mod state;
+pub mod query;
 pub mod store;
+pub mod tables;
 pub mod wells;
 
 pub use error::{Error, Result};

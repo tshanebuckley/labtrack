@@ -1,0 +1,20 @@
+id: fixed_organoids
+version: 1
+name: Fixed organoids
+prefix: FX
+form: tube
+takes: count
+fixes: true
+from: [vessel]
+fields:
+  - key: fixative
+    label: Fixative
+    type: dropdown
+    allowCustom: true
+    options: [4% PFA, Methanol]
+    default: 4% PFA
+  - key: collected
+    label: Collection date (if not the day fixed)
+    type: date
+description: Organoids fixed (PFA) in a tube.
+order: 0

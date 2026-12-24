@@ -269,6 +269,14 @@ pub fn says(t: &Track, e: &crate::event::Event) -> String {
             format!("Withdrawn: {} from {}", what.unwrap_or_default(), places(targets))
         }
         Action::Counted { target, count } => format!("Counted {count} in {}", places(std::slice::from_ref(target))),
+        Action::Planned { due, step } => {
+            let step = crate::event::Event { action: (**step).clone(), ..e.clone() };
+            format!("Planned for {}: {}", When::from(*due), says(t.ahead(), &step))
+        }
+        Action::Done { inputs, .. } => {
+            format!("Done, with {}", inputs.iter().map(|l| l.code.as_str()).collect::<Vec<_>>().join(", "))
+        }
+        Action::Retemplated { version } => format!("Moved to version {version} of its graph template"),
         Action::Completed => "Study completed".into(),
         Action::Reopened => "Study reopened".into(),
         Action::Stored { nodes, location, .. } => {

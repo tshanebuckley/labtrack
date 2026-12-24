@@ -1,0 +1,22 @@
+id: frozen_vial
+version: 1
+name: Frozen vial
+prefix: FV
+form: tube
+takes: all
+copies: true
+seeds: true
+from: [vessel]
+fields:
+  - key: cells
+    label: Cells per vial
+    type: text
+    placeholder: e.g. 1e6
+  - key: freezing_medium
+    label: Freezing medium
+    type: dropdown
+    allowCustom: true
+    options: [CryoStor CS10, 10% DMSO in FBS]
+description: Cells frozen down; a vial can be thawed into a new vessel.
+frozen: true
+order: 7

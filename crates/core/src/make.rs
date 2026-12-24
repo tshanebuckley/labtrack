@@ -9,18 +9,41 @@ use chrono::{DateTime, FixedOffset};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+/// Whether it was done, is planned, or carries out a plan.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Done,
+    /// For the entry's time.
+    Planned,
+    CarriesOut(Uuid),
+}
+
 /// When, who, and anything else worth saying.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Entry {
     pub at: DateTime<FixedOffset>,
     pub by: String,
     pub note: String,
+    pub mode: Mode,
 }
 
 impl Entry {
     fn draft(self, track: Uuid, action: Action) -> Draft {
-        Draft { track, at: self.at, by: self.by, note: self.note, action }
+        let (at, plan, action) = match self.mode {
+            Mode::Done => (self.at, None, action),
+            Mode::CarriesOut(plan) => (self.at, Some(plan), action),
+            Mode::Planned => (now(), None, Action::Planned { due: self.at, step: Box::new(action) }),
+        };
+        Draft { track, at, by: self.by, note: self.note, plan, action }
     }
+    fn planned(&self) -> bool {
+        self.mode == Mode::Planned
+    }
+}
+
+fn now() -> DateTime<FixedOffset> {
+    chrono::Local::now().fixed_offset()
 }
 
 /// A new dish, flask or plate.
@@ -60,8 +83,10 @@ impl NewVessel {
             class: Class::Vessel,
             kind: v.id.clone(),
             kind_name: v.name.clone(),
+            version: 1,
             label: self.label.trim().into(),
             from,
+            inputs: vec![],
             count: if used.is_empty() { count } else { None },
             wells: used,
             passage: self.passage,
@@ -112,6 +137,9 @@ pub struct Start {
 
 pub fn start(store: &mut Store, lib: &Library, entry: Entry, form: Start) -> Result<Uuid> {
     let Some(kind) = lib.track(&form.kind) else { refuse!("Choose what is tracked") };
+    if entry.planned() {
+        refuse!("A graph is started when its first vessel is there; plan what comes after");
+    }
     if form.name.trim().is_empty() {
         refuse!("Give it a name");
     }
@@ -144,10 +172,119 @@ pub fn start(store: &mut Store, lib: &Library, entry: Entry, form: Start) -> Res
         day: form.day.filter(|_| kind.age),
         counted: kind.counted,
         about,
+        template: Some(kind.version),
+        due: None,
         nodes,
     };
+    store.keep_template(kind)?;
     store.record(entry.draft(track, action))?;
     Ok(track)
+}
+
+/// A run with samples of any studies in it (qPCR): a graph of its own, linked to theirs.
+#[derive(Debug, Clone, Default)]
+pub struct Run {
+    pub kind: String,
+    pub name: String,
+    pub fields: Record,
+    /// (graph, sample)
+    pub inputs: Vec<(Uuid, Uuid)>,
+}
+
+pub fn run(store: &mut Store, lib: &Library, entry: Entry, form: Run) -> Result<Uuid> {
+    let kind = lib.track(&form.kind);
+    let Some((kind, sample)) = kind.and_then(|k| Some((k, k.sample(k.starts.as_deref()?)?))) else { refuse!("Choose what kind of run") };
+    if form.name.trim().is_empty() {
+        refuse!("Give it a name");
+    }
+    check_fields(&sample.fields, &form.fields, lib)?;
+    let inputs = links(store, &kind.inputs, &form.inputs, entry.planned())?;
+    let node = NewNode {
+        id: Uuid::now_v7(),
+        code: codes(store).next(&sample.prefix),
+        class: Class::Sample,
+        kind: sample.id.clone(),
+        kind_name: sample.name.clone(),
+        version: sample.version,
+        label: String::new(),
+        from: vec![],
+        inputs,
+        count: None,
+        wells: vec![],
+        passage: None,
+        detail: render_fields(&sample.fields, &form.fields, lib),
+        fields: form.fields,
+        fixes: false,
+    };
+    let track = Uuid::now_v7();
+    let due = entry.planned().then_some(entry.at);
+    let action = Action::TrackStarted {
+        kind: kind.id.clone(),
+        name: form.name.trim().into(),
+        day: None,
+        counted: false,
+        about: BTreeMap::new(),
+        template: Some(kind.version),
+        due,
+        nodes: vec![node],
+    };
+    let at = if due.is_some() { now() } else { entry.at };
+    store.keep_template(kind)?;
+    store.record(Entry { at, mode: Mode::Done, ..entry }.draft(track, action))?;
+    Ok(track)
+}
+
+/// A planned run is done, as planned or with these changes.
+pub fn run_done(store: &mut Store, lib: &Library, track: Uuid, entry: Entry, fields: Record, inputs: &[(Uuid, Uuid)]) -> Result<Uuid> {
+    let t = known(store, track)?;
+    let kind = lib.template(&t.kind, t.template);
+    let Some((kind, n)) = kind.zip(t.nodes.first()) else { refuse!("its graph template isn't in the library") };
+    let detail = match lib.sample_version(&n.kind, n.version) {
+        Some(s) => {
+            check_fields(&s.fields, &fields, lib)?;
+            render_fields(&s.fields, &fields, lib)
+        }
+        None => refuse!("{} isn't in the library", n.kind_name),
+    };
+    let inputs = links(store, &kind.inputs, inputs, false)?;
+    store.record(Entry { mode: Mode::Done, ..entry }.draft(track, Action::Done { fields, detail, inputs }))
+}
+
+/// Samples of other graphs, checked: of a kind that can go in, and there (or at least planned, for a plan).
+fn links(store: &Store, kinds: &[String], inputs: &[(Uuid, Uuid)], planned: bool) -> Result<Vec<Link>> {
+    if inputs.is_empty() {
+        refuse!("Choose the samples that go in");
+    }
+    let mut out: Vec<Link> = vec![];
+    for (track, node) in inputs {
+        let t = known(store, *track)?;
+        let Some(n) = t.node_or_planned(*node) else { refuse!("a sample that goes in isn't there") };
+        if !kinds.contains(&n.kind) {
+            refuse!("{} ({}) can't go in", n.code, n.kind_name);
+        }
+        if n.planned && !planned {
+            refuse!("{} is only planned: make it first", n.code);
+        }
+        if !n.active() {
+            refuse!("{} is gone (used up or discarded)", n.code);
+        }
+        if !out.iter().any(|l| l.node == *node) {
+            let text = crate::report::row(t, n).conditions;
+            out.push(Link { track: *track, node: *node, code: n.code.clone(), study: t.name.clone(), text });
+        }
+    }
+    Ok(out)
+}
+
+/// Move a graph to another version of its template: what it can do from then on.
+pub fn retemplate(store: &mut Store, lib: &Library, track: Uuid, entry: Entry, version: u32) -> Result<Uuid> {
+    let t = known(store, track)?;
+    if t.template == version {
+        refuse!("It has this version already");
+    }
+    let Some(kind) = lib.template(&t.kind, version) else { refuse!("There is no version {version} of this template") };
+    store.keep_template(kind)?;
+    store.record(Entry { mode: Mode::Done, ..entry }.draft(track, Action::Retemplated { version }))
 }
 
 /// Passage: from a dish, flask or wells (or a frozen vial) into new vessels.
@@ -159,7 +296,7 @@ pub struct Passage {
 }
 
 pub fn passage(store: &mut Store, lib: &Library, track: Uuid, entry: Entry, form: Passage) -> Result<Vec<Uuid>> {
-    let t = known(store, track)?;
+    let t = seen(store, track, &entry)?;
     if form.to.is_empty() {
         refuse!("Add at least one vessel");
     }
@@ -216,6 +353,10 @@ pub fn put(store: &mut Store, lib: &Library, track: Uuid, entry: Entry, nodes: V
 pub fn complete(store: &mut Store, track: Uuid, entry: Entry, discard: bool) -> Result<Uuid> {
     let t = known(store, track)?;
     let growing: Vec<Target> = t.nodes.iter().filter(|n| n.class == Class::Vessel).flat_map(|n| n.targets()).collect();
+    // (Before anything is discarded for it.)
+    if !t.plans.is_empty() || t.nodes.first().is_some_and(|n| n.planned) {
+        refuse!("Something is still planned. Do it, or drop the plan, first");
+    }
     if discard && !growing.is_empty() && t.completed.is_none() {
         store.record(entry.clone().draft(track, Action::Discarded { targets: growing }))?;
     }
@@ -235,13 +376,17 @@ pub struct Take {
     pub pooled: bool,
     pub label: String,
     pub fields: Record,
+    /// Nothing is left of the source, although taking this doesn't use it up by itself (RNA into cDNA).
+    pub last: bool,
     /// Where it is put; a frozen sample has to have a unit and a box.
     pub place: Option<Put>,
 }
 
 pub fn take(store: &mut Store, lib: &Library, track: Uuid, entry: Entry, form: Take) -> Result<Vec<Uuid>> {
-    let t = known(store, track)?;
-    let Some(s) = lib.sample(&form.sample) else { refuse!("Choose what is taken") };
+    let t = seen(store, track, &entry)?;
+    // As this graph's template has it.
+    let template = lib.template(&t.kind, t.template);
+    let Some(s) = template.and_then(|k| k.sample(&form.sample)) else { refuse!("Choose what is taken") };
     check_fields(&s.fields, &form.fields, lib)?;
     if form.from.is_empty() {
         refuse!("Choose what it is taken from");
@@ -269,7 +414,8 @@ pub fn take(store: &mut Store, lib: &Library, track: Uuid, entry: Entry, form: T
         false => form.from.iter().map(|x| vec![x.clone()]).collect(),
     };
     let place = form.place.as_ref().filter(|_| s.stored).map(|p| p.place(lib)).transpose()?;
-    if s.frozen && place.as_ref().is_none_or(|p| p.box_name.is_empty()) {
+    let planned = entry.planned();
+    if s.frozen && !planned && place.as_ref().is_none_or(|p| p.box_name.is_empty()) {
         refuse!("{}: say which storage unit and box it goes into", s.name);
     }
     let mut codes = codes(store);
@@ -282,9 +428,11 @@ pub fn take(store: &mut Store, lib: &Library, track: Uuid, entry: Entry, form: T
                 class: Class::Sample,
                 kind: s.id.clone(),
                 kind_name: s.name.clone(),
+                version: s.version,
                 label: form.label.trim().into(),
                 count: taken.map(|n| n * group.len() as u32),
                 from: group.iter().map(|x| Source { target: x.clone(), taken }).collect(),
+                inputs: vec![],
                 wells: vec![],
                 passage: None,
                 fields: form.fields.clone(),
@@ -294,12 +442,12 @@ pub fn take(store: &mut Store, lib: &Library, track: Uuid, entry: Entry, form: T
         }
     }
     let ids: Vec<Uuid> = nodes.iter().map(|n| n.id).collect();
-    let used_up = s.takes == Takes::All || (s.takes == Takes::Count && !counted);
+    let used_up = s.takes == Takes::All || (s.takes == Takes::Count && !counted) || (s.takes == Takes::None && form.last);
     let (at, by) = (entry.at, entry.by.clone());
     store.record(entry.draft(track, Action::Derived { nodes, used_up }))?;
-    if let Some(place) = place {
+    if let Some(place) = place.filter(|_| !planned) {
         let stored = Action::Stored { nodes: ids.clone(), location: place.text(), place: Some(place) };
-        store.record(Entry { at, by, note: String::new() }.draft(track, stored))?;
+        store.record(Entry { at, by, ..Default::default() }.draft(track, stored))?;
     }
     Ok(ids)
 }
@@ -331,7 +479,7 @@ pub fn stain(
     targets: Vec<Target>,
 ) -> Result<Uuid> {
     let Some(c) = lib.condition(condition) else { refuse!("The staining condition isn't in the library") };
-    let t = known(store, track)?;
+    let t = seen(store, track, &entry)?;
     let mut regions = true;
     for x in &targets {
         let kind = t.node(x.node).and_then(|n| lib.sample(&n.kind));
@@ -383,6 +531,94 @@ pub fn other(store: &mut Store, track: Uuid, entry: Entry, action: Action) -> Re
         Action::Noted { .. } if entry.note.trim().is_empty() => refuse!("The note is empty"),
         _ => store.record(entry.draft(track, action)),
     }
+}
+
+/// What was different from the plan.
+#[derive(Debug, Clone, Default)]
+pub struct Changes {
+    /// How many there were, where they are counted: in each vessel or well made, or taken from each source. By node.
+    pub counts: BTreeMap<Uuid, u32>,
+    /// The condition's values, or the samples' fields.
+    pub record: Option<Record>,
+    pub place: Option<Put>,
+}
+
+/// Do what was planned: the same vessels, samples and codes, at the time it was really done.
+pub fn carry_out(store: &mut Store, lib: &Library, track: Uuid, entry: Entry, plan: Uuid, changes: Changes) -> Result<()> {
+    let t = known(store, track)?;
+    let Some(p) = t.plans.iter().find(|p| p.event == plan) else { refuse!("This plan was carried out or dropped already") };
+    let entry = Entry { mode: Mode::CarriesOut(plan), ..entry };
+    let mut step = p.step.clone();
+    // What it is done to may be planned itself: that comes first.
+    for id in sources(&step) {
+        if let Some(n) = t.ahead().node(id).filter(|_| t.node(id).is_none()) {
+            refuse!("{} is only planned: make it first", n.code);
+        }
+    }
+    let mut stored = None;
+    match &mut step {
+        Action::Applied { condition, record, targets, stain: is_stain, .. } => {
+            let record = changes.record.unwrap_or_else(|| record.clone());
+            let (condition, targets) = (condition.clone(), targets.clone());
+            match is_stain {
+                true => stain(store, lib, track, entry, &condition, record, targets)?,
+                false => apply(store, lib, track, entry, &condition, record, targets)?,
+            };
+            return Ok(());
+        }
+        Action::Derived { nodes, .. } => {
+            for n in nodes.iter_mut() {
+                if let Some(count) = changes.counts.get(&n.id).copied() {
+                    if count == 0 {
+                        refuse!("{}: say how many", n.code);
+                    }
+                    let many = if n.wells.is_empty() { n.from.len() as u32 } else { 1 };
+                    n.wells.iter_mut().for_each(|w| w.count = Some(count));
+                    if n.wells.is_empty() {
+                        n.count = Some(count * many);
+                    }
+                    let taken = if n.wells.is_empty() { count } else { count * n.wells.len() as u32 };
+                    n.from.iter_mut().for_each(|s| s.taken = s.taken.map(|_| taken));
+                }
+                let Some(s) = lib.sample_version(&n.kind, n.version).filter(|_| n.class == Class::Sample) else { continue };
+                if let Some(record) = &changes.record {
+                    check_fields(&s.fields, record, lib)?;
+                    (n.fields, n.detail) = (record.clone(), render_fields(&s.fields, record, lib));
+                }
+                let place = changes.place.as_ref().filter(|_| s.stored).map(|p| p.place(lib)).transpose()?;
+                if s.frozen && place.as_ref().is_none_or(|p| p.box_name.is_empty()) {
+                    refuse!("{}: say which storage unit and box it goes into", s.name);
+                }
+                if let Some(place) = place {
+                    stored.get_or_insert((vec![], place)).0.push(n.id);
+                }
+            }
+        }
+        _ => {}
+    }
+    let after = Entry { at: entry.at, by: entry.by.clone(), ..Default::default() };
+    store.record(entry.draft(track, step))?;
+    if let Some((nodes, place)) = stored {
+        store.record(after.draft(track, Action::Stored { nodes, location: place.text(), place: Some(place) }))?;
+    }
+    Ok(())
+}
+
+/// What a step is done to.
+fn sources(step: &Action) -> Vec<Uuid> {
+    match step {
+        Action::Derived { nodes, .. } => nodes.iter().flat_map(|n| n.from.iter().map(|s| s.target.node)).collect(),
+        Action::Applied { targets, .. } | Action::Withdrawn { targets, .. } | Action::Discarded { targets } => {
+            targets.iter().map(|t| t.node).collect()
+        }
+        _ => vec![],
+    }
+}
+
+/// The graph an entry is about: for a plan, with what is planned already.
+fn seen<'a>(store: &'a Store, id: Uuid, entry: &Entry) -> Result<&'a Track> {
+    let t = known(store, id)?;
+    Ok(if entry.planned() { t.ahead() } else { t })
 }
 
 fn known(store: &Store, id: Uuid) -> Result<&Track> {

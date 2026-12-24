@@ -1,0 +1,74 @@
+# labtrack
+
+Tracks organoids and cell cultures in the lab, from the source plate to stained slides, lysates and
+frozen vials. A desktop app in Rust, with [GPUI](https://gpui.rs).
+
+> **First version.** Try it next to the paper worksheets before relying on it, and keep copies of its file.
+
+![A tracking graph: a source plate, its passages and fixed organoids](docs/images/tracking.png)
+
+*The pictures show made-up example data (`labtrack --demo`).*
+
+## What it does
+
+| Screen | |
+| --- | --- |
+| **Tracking** | The tracking worksheet: source plate, passage plates, fixation. What remains is worked out, not typed. |
+| **Plates** | 6, 12, 24 and 48-well plates. Each well has its own conditions, coverslip, and samples taken. |
+| **Fixed & samples** | The fixed organoid inventory (age, collection date, date fixed, conditions), filled in by itself, with every other sample. CSV export. |
+| **Staining** | The staining worksheet: slides (L, C, R) and coverslips, one sheet for all that are stained alike. Metadata for [recap](https://github.com/tshanebuckley/recap). |
+
+| | |
+| --- | --- |
+| ![Plates](docs/images/plates.png) | ![Staining](docs/images/staining.png) |
+
+- **Every condition has its days.** Medium, infection and treatment are applied on a date and withdrawn, or
+  replaced (medium), on a date. A dish or sample takes its source's conditions with it.
+- **Mistakes are corrected, not erased.** *Correct* in the history takes an entry back; it stays readable, with the reason.
+- **What can't be is refused:** more organoids taken than there were, a well used twice, a date before the dish was made.
+- **What is tracked is in JSON files,** conditions in [LabelForge](https://github.com/tshanebuckley/LabelForge)'s own format:
+  add a plate size, a lysate or a condition without changing the program ([docs/library.md](docs/library.md)).
+- **Tracking graphs can leave whole:** one or all, as a file another labtrack can bring in. Sending them to a server is planned.
+
+## Build and run
+
+Needs [Rust](https://rustup.rs) (the version in `rust-toolchain.toml` is installed by itself). On Windows also the
+Visual Studio C++ build tools; on macOS Xcode; on Debian or Ubuntu:
+
+    sudo apt install libxkbcommon-x11-dev libxkbcommon-dev libwayland-dev libfontconfig1-dev libx11-xcb-dev
+
+Then:
+
+    cargo run --release -- --demo     # made-up example data, kept apart from the lab's
+    cargo run --release               # the lab's data
+    cargo run --release -- --data FOLDER
+
+The first build takes several minutes (GPUI is large). `cargo test --workspace` runs the tests.
+
+## Where the data is
+
+`labtrack.db` (SQLite), in the `labtrack` folder of `%LOCALAPPDATA%` (Windows), `~/Library/Application Support` (macOS)
+or `~/.local/share` (Linux); Settings shows it. Next to it: `library/` (the lab's own definitions), `exports/` and `backups/`
+(a copy made before a new version changes the file).
+
+Keep it on the computer's own disk: a database on a shared drive can be damaged. To back it up, close labtrack and copy the file, or
+use Settings > Export all graphs.
+
+## With recap
+
+1. On **Staining > Stained**, tick the slides and press **Metadata for recap**.
+2. Put each slide's code in its images' file names: `day79_SL-0004_01.tif`.
+3. In recap: `recap metadata import FILE --dry-run`, then without `--dry-run`.
+
+The fields are recap's own (`viral_strain`, `moi`, `organoid_age_days`...); `library/recap.json` says which and from where.
+
+## Known limitations
+
+- Run and clicked through on Linux only. The Windows and macOS builds are set up in GitHub Actions but have not run yet.
+- One computer, one window at a time. Initials say who did something; there are no accounts.
+- Dates are days, without the time. An infection's hours post infection can be typed with it.
+- No label printing and no phone link yet.
+
+## More
+
+[Architecture and decisions](docs/architecture.md) · [The library](docs/library.md) · [Changelog](CHANGELOG.md) · MIT [license](LICENSE)

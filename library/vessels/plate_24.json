@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "plate_24",
+  "name": "24-well plate",
+  "prefix": "P",
+  "form": "plate",
+  "rows": 4,
+  "cols": 6,
+  "order": 34
+}

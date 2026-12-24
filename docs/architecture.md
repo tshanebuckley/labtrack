@@ -1,0 +1,61 @@
+# Architecture
+
+Two crates. Arrows point from a module to what it uses.
+
+```
+app (GPUI)  ──►  core (no interface)
+ shell ─┬─ tracking, plates, samples, staining, settings      the screens
+        ├─ detail                                             the panel on the right
+        └─ sheet ──► form                                     the dialogs, made from the library
+                         │
+ make ──► store ──► state ──► event          report ──► state, library
+   └────► library ──► condition, wells
+```
+
+| Core module | What it does |
+| --- | --- |
+| `library` | What can be tracked: conditions, vessels, samples and track kinds, from JSON ([library.md](library.md)). |
+| `condition` | LabelForge's condition format: its fields, checks, and text (the same as LabelForge's). |
+| `event` | What happened: one dated entry at a time. |
+| `state` | How things are, worked out from the events. Every rule is here. |
+| `make` | The entries for what a person does (start, passage, take, apply, stain). The dialogs only fill in its structs. |
+| `store` | The SQLite file; tracking graphs in and out. |
+| `report` | The inventory table, CSV, metadata for recap, entries in words. |
+
+## Decisions
+
+**Entries are added, never changed.** The database holds one table of events, and triggers refuse any
+update or delete. How many organoids remain, or what a well is exposed to, is worked out by replaying a
+graph's events in order of date (`Track::replay`). So:
+
+- a correction is an entry too (`voided`): the mistake stays readable and no longer counts;
+- an entry can be backdated: a condition applied to a dish *before* a passage also reaches the dishes
+  made from it, whenever it is typed in;
+- before anything is saved, the graph is replayed with the new entry in it, and the entry is refused
+  if the story no longer holds (more taken than there were, a well used after it was used up).
+
+**What is taken carries its history along.** A new dish or sample starts with its source's exposures as
+they were that day. What happens to the source later does not reach it.
+
+**A tracking graph is the unit.** Everything that came of one start, by any number of passages, thaws
+and samples, has the same `track` id. Every id is a UUID and every event names the database it was first
+recorded in (`origin`), so a graph can move whole: `Store::bundle` gives some or all of them,
+`Store::bring_in` adds only what is new and refuses a changed entry.
+
+**A push to a server** (planned) is `bundle` over the network, with `bring_in`'s rules on the other
+side. Two things to settle then: codes (D-0012) are counted per database, so two computers can give the same
+one (the UUIDs never clash); and `bring_in` accepts an entry only if the replayed graph still holds, so
+two computers that both use up the same well need a person to decide.
+
+**One window at a time.** The file is locked while it is open. It belongs on the computer's own disk.
+
+**Old and new files.** `PRAGMA user_version` is the schema's number. An older file is copied to `backups/` and
+upgraded; a newer one is refused. Add a step to `MIGRATIONS` to change the schema.
+
+## Common changes
+
+- **Something new to record about a condition, a sample, a plate size:** a JSON file, no code
+  ([library.md](library.md)).
+- **A new kind of entry:** a variant of `event::Action`, what it does in `Track::apply`, its words in
+  `report::says`, and a dialog in `app/src/sheet.rs`. Give new fields `#[serde(default)]`, so that older entries can be read.
+- **A new column in the inventory:** `report::Row` and `report::csv`, then `COLUMNS` in `app/src/samples.rs`.

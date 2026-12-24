@@ -1,0 +1,19 @@
+[package]
+name = "labtrack"
+description = "Tracks organoids and cell cultures from seeding to stained slides, lysates and frozen vials."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+labtrack-core = { path = "../core" }
+gpui-kit = "1.1"
+chrono = "0.4"
+serde_json = "1"
+jiff = "1"
+uuid = "1"
+
+[dev-dependencies]
+gpui-kit = { version = "1.1", features = ["test-support"] }
+tempfile = "3"

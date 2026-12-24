@@ -1,0 +1,154 @@
+{
+  "schemaVersion": 1,
+  "id": "antibody_stain",
+  "name": "Antibody stain",
+  "description": "One antibody stain: target protein, dilution, host species, secondary and color. Used inside Section.",
+  "kind": "set",
+  "input": "text",
+  "fields": [
+    {
+      "key": "target",
+      "label": "Target protein",
+      "type": "text",
+      "required": true,
+      "maxLength": 12,
+      "options": [
+        "SOX2",
+        "PAX6",
+        "NES",
+        "MAP2",
+        "TUJ1",
+        "NeuN",
+        "GFAP",
+        "Ki67",
+        "CTIP2",
+        "SATB2",
+        "TBR1",
+        "TBR2",
+        "FOXG1",
+        "OLIG2",
+        "DCX",
+        "DAPI"
+      ]
+    },
+    {
+      "key": "dilution",
+      "label": "Dilution",
+      "type": "number",
+      "prefix": "1:",
+      "placeholder": "500",
+      "maxLength": 6,
+      "options": [
+        "50",
+        "100",
+        "200",
+        "250",
+        "500",
+        "1000",
+        "2000"
+      ]
+    },
+    {
+      "key": "host",
+      "label": "Host species",
+      "type": "dropdown",
+      "allowCustom": true,
+      "options": [
+        {
+          "value": "Rabbit",
+          "short": "Rb"
+        },
+        {
+          "value": "Mouse",
+          "short": "Ms"
+        },
+        {
+          "value": "Goat",
+          "short": "Gt"
+        },
+        {
+          "value": "Chicken",
+          "short": "Ck"
+        },
+        {
+          "value": "Rat",
+          "short": "Rt"
+        },
+        {
+          "value": "Guinea pig",
+          "short": "GP"
+        },
+        {
+          "value": "Donkey",
+          "short": "Dk"
+        },
+        {
+          "value": "Sheep",
+          "short": "Sh"
+        }
+      ]
+    },
+    {
+      "key": "secondary",
+      "label": "Secondary",
+      "type": "text",
+      "maxLength": 40,
+      "placeholder": "e.g. anti-rabbit 594",
+      "options": [
+        "Alexa Fluor 488",
+        "Alexa Fluor 555",
+        "Alexa Fluor 594",
+        "Alexa Fluor 647",
+        "HRP"
+      ]
+    },
+    {
+      "key": "color",
+      "label": "Color",
+      "type": "dropdown",
+      "allowCustom": true,
+      "required": true,
+      "options": [
+        {
+          "value": "Red",
+          "short": "R"
+        },
+        {
+          "value": "Green",
+          "short": "G"
+        },
+        {
+          "value": "Blue",
+          "short": "B"
+        },
+        {
+          "value": "Far red",
+          "short": "FR"
+        },
+        {
+          "value": "Magenta",
+          "short": "M"
+        },
+        {
+          "value": "Cyan",
+          "short": "C"
+        },
+        {
+          "value": "Yellow",
+          "short": "Y"
+        },
+        {
+          "value": "White",
+          "short": "W"
+        },
+        {
+          "value": "DAB",
+          "short": "DAB"
+        }
+      ]
+    }
+  ],
+  "format": "{target}-{color|short}",
+  "detailFormat": "{target} {dilution} {host} {secondary} {color}",
+  "joiner": "|"
+}

@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "id": "flask_t75",
+  "name": "T75 flask",
+  "prefix": "F",
+  "form": "flask",
+  "order": 101
+}

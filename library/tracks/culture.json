@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "culture",
+  "name": "Cell culture",
+  "counted": false,
+  "age": false,
+  "passages": true,
+  "about": [
+    "cell_line",
+    "cell_type"
+  ],
+  "vessel": "flask_t75",
+  "order": 1
+}

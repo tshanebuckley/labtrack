@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "sex",
+  "name": "Sex",
+  "kind": "set",
+  "input": "dropdown",
+  "allowCustom": false,
+  "options": [ { "value": "Female", "short": "F" }, { "value": "Male", "short": "M" } ],
+  "default": ["Female", "Male"],
+  "required": true
+}

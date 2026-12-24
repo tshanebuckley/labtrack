@@ -1,0 +1,5 @@
+# GPUI follows the latest stable Rust (0.3 does not build with 1.97).
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

@@ -1,0 +1,230 @@
+//! Input fields made from the library's definitions: a condition's or sample's fields become the form,
+//! so a field added in a JSON file shows up here without a change to the app.
+
+use crate::look::{faint, labelled};
+use chrono::NaiveDate;
+#[allow(unused_imports)]
+use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::{
+    Sizable,
+    button::{Button, ButtonVariants},
+    date_picker::{DatePicker, DatePickerState},
+    input::{Input, InputState},
+    menu::{DropdownMenu, PopupMenuItem},
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use labtrack_core::Record;
+use labtrack_core::condition::{Condition, Field, FieldKind};
+use labtrack_core::library::Library;
+use serde_json::Value;
+use std::rc::Rc;
+
+pub fn text_input(value: &str, placeholder: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+    let (value, placeholder) = (value.to_string(), placeholder.to_string());
+    cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
+}
+
+/// A definition's example, said to be one: a grey "10" could be taken for a value.
+pub fn example(placeholder: Option<&str>) -> String {
+    match placeholder.unwrap_or("") {
+        p if p.parse::<f64>().is_ok() => format!("e.g. {p}"),
+        p => p.into(),
+    }
+}
+
+pub fn value(state: &Entity<InputState>, cx: &App) -> String {
+    state.read(cx).value().trim().to_string()
+}
+
+pub fn date_input(date: Option<NaiveDate>, window: &mut Window, cx: &mut App) -> Entity<DatePickerState> {
+    use chrono::Datelike;
+    cx.new(|cx| {
+        let mut state = DatePickerState::new(window, cx).date_format("%Y-%m-%d");
+        if let Some(d) = date
+            && let Ok(d) = jiff::civil::Date::new(d.year() as i16, d.month() as i8, d.day() as i8)
+        {
+            state.set_date(d, window, cx);
+        }
+        state
+    })
+}
+
+pub fn date_value(state: &Entity<DatePickerState>, cx: &App) -> Option<NaiveDate> {
+    state.read(cx).date().format("%Y-%m-%d")?.parse().ok()
+}
+
+/// A text box with a list to pick from; only what is in the list when `closed`.
+pub fn pick(id: impl Into<ElementId>, state: &Entity<InputState>, options: Vec<String>, closed: bool) -> AnyElement {
+    let id = id.into();
+    let input = Input::new(state).id(id.clone()).readonly(closed);
+    if options.is_empty() {
+        return input.into_any_element();
+    }
+    let state = state.clone();
+    let button = Button::new(ElementId::from((id, "pick")))
+        .ghost()
+        .xsmall()
+        .tab_stop(false)
+        .dropdown_caret(true)
+        .tooltip("Choose")
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            options.iter().fold(menu.scrollable(true).max_h(px(280.)), |menu, option| {
+                let (state, option) = (state.clone(), option.clone());
+                menu.item(
+                    PopupMenuItem::new(option.clone())
+                        .on_click(move |_, window, cx| state.update(cx, |s, cx| s.set_value(option.clone(), window, cx))),
+                )
+            })
+        });
+    input.suffix(button).into_any_element()
+}
+
+enum Kind {
+    Text { state: Entity<InputState>, unit: Option<Entity<InputState>> },
+    Date(Entity<DatePickerState>),
+    Items { child: Box<Condition>, forms: Vec<Entity<RecordForm>> },
+}
+
+/// The fields of one record, with any lists of records inside it.
+pub struct RecordForm {
+    lib: Rc<Library>,
+    fields: Vec<(Field, Kind)>,
+    depth: usize,
+}
+
+impl RecordForm {
+    pub fn new(fields: Vec<Field>, lib: Rc<Library>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        Self::nested(fields, lib, 0, window, cx)
+    }
+
+    fn nested(fields: Vec<Field>, lib: Rc<Library>, depth: usize, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let mut out = vec![];
+        for f in fields {
+            let kind = match f.kind {
+                FieldKind::Date => Kind::Date(date_input(None, window, cx)),
+                FieldKind::Items => {
+                    let Some(child) = f.condition.as_deref().and_then(|c| lib.condition(c)).filter(|_| depth < 4).cloned() else {
+                        continue;
+                    };
+                    let forms = (0..f.min_items).map(|_| Self::nested(child.fields(), lib.clone(), depth + 1, window, cx)).collect();
+                    Kind::Items { child: Box::new(child), forms }
+                }
+                _ => {
+                    let state = text_input(f.default.as_deref().unwrap_or(""), &example(f.placeholder.as_deref()), window, cx);
+                    let unit = f.units.first().map(|u| text_input(&u.value, "", window, cx));
+                    Kind::Text { state, unit }
+                }
+            };
+            out.push((f, kind));
+        }
+        cx.new(|_| Self { lib, fields: out, depth })
+    }
+
+    /// What is typed, as the core stores it: empty fields are left out.
+    pub fn record(&self, cx: &App) -> Record {
+        let mut out = Record::new();
+        for (f, kind) in &self.fields {
+            match kind {
+                Kind::Text { state, unit } => {
+                    let v = value(state, cx);
+                    if !v.is_empty() {
+                        out.insert(f.key.clone(), Value::String(v));
+                        if let Some(u) = unit {
+                            out.insert(f.unit_key(), Value::String(value(u, cx)));
+                        }
+                    }
+                }
+                Kind::Date(state) => {
+                    if let Some(d) = date_value(state, cx) {
+                        out.insert(f.key.clone(), Value::String(d.to_string()));
+                    }
+                }
+                Kind::Items { forms, .. } => {
+                    out.insert(f.key.clone(), Value::Array(forms.iter().map(|r| Value::Object(r.read(cx).record(cx))).collect()));
+                }
+            }
+        }
+        out
+    }
+}
+
+impl Render for RecordForm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let me = cx.entity_id();
+        let mut row = div().id(("form", me.as_u64())).flex().flex_wrap().gap_3().w_full();
+        for (i, (f, kind)) in self.fields.iter().enumerate() {
+            let id = ElementId::from(SharedString::from(format!("field-{}", f.key)));
+            let label = format!("{}{}", f.label(), if f.required { " *" } else { "" });
+            let cell = match kind {
+                Kind::Text { state, unit } => {
+                    let options = f.options.iter().map(|o| o.value.clone()).collect();
+                    let input = pick(id.clone(), state, options, f.closed());
+                    let units = f.units.iter().map(|u| u.value.clone()).collect::<Vec<_>>();
+                    let mut line = div().flex().gap_1().items_center();
+                    if let Some(p) = f.prefix.as_ref().filter(|p| p.trim() != f.label()) {
+                        line = line.child(faint(cx).child(p.clone()));
+                    }
+                    line = line.child(div().flex_1().min_w_0().child(input));
+                    if let Some(u) = unit {
+                        let wide = units.iter().any(|u| u.len() > 6);
+                        line = line.child(div().w(px(if wide { 178. } else { 84. })).child(pick(
+                            ElementId::from((id, "unit")),
+                            u,
+                            units,
+                            true,
+                        )));
+                    }
+                    let w = if unit.is_some() && f.units.iter().any(|u| u.value.len() > 6) { 290. } else { 220. };
+                    labelled(label, line, cx).w(px(w)).flex_grow(1.)
+                }
+                Kind::Date(state) => labelled(label, DatePicker::new(state).cleanable(true).w_full(), cx).w(px(220.)).flex_grow(1.),
+                Kind::Items { child, forms } => {
+                    let full = f.max_items.is_some_and(|m| forms.len() >= m);
+                    let mut list = div().flex().flex_col().gap_2();
+                    for (n, form) in forms.iter().enumerate() {
+                        let line = div().flex().gap_2().items_end().child(div().flex_1().min_w_0().child(form.clone()));
+                        list = list.child(line.when(forms.len() > f.min_items, |l| {
+                            l.child(Button::new(("remove", n + i * 100)).ghost().small().label("Remove").on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Kind::Items { forms, .. } = &mut this.fields[i].1 {
+                                        forms.remove(n);
+                                    }
+                                    cx.notify();
+                                },
+                            )))
+                        }));
+                    }
+                    let add = Button::new(("add", i)).small().outline().label(format!("Add {}", child.name.to_lowercase())).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            let (lib, depth) = (this.lib.clone(), this.depth + 1);
+                            if let Kind::Items { child, forms } = &mut this.fields[i].1 {
+                                forms.push(RecordForm::nested(child.fields(), lib, depth, window, cx));
+                            }
+                            cx.notify();
+                        }),
+                    );
+                    labelled(label, list.when(!full, |l| l.child(div().flex().child(add))), cx).w_full()
+                }
+            };
+            row = row.child(cell);
+        }
+        row
+    }
+}
+
+/// A button that shows the choice made and opens a list of (id, name) to choose another.
+pub fn menu(
+    id: impl Into<ElementId>,
+    now: &str,
+    choices: Vec<(String, String)>,
+    chosen: impl Fn(String, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let chosen = Rc::new(chosen);
+    Button::new(id).outline().dropdown_caret(true).label(now.to_string()).w_full().dropdown_menu(move |menu, _, _| {
+        choices.iter().fold(menu.scrollable(true).max_h(px(320.)), |menu, (id, name)| {
+            let (id, chosen) = (id.clone(), chosen.clone());
+            menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, window, cx| chosen(id.clone(), window, cx)))
+        })
+    })
+}

@@ -1,0 +1,305 @@
+//! The panel on the right: the selected vessel or sample, what can be done with it, what it was
+//! exposed to and when, and its history.
+
+use crate::look::{self, faint};
+use crate::sheet::Ask;
+use crate::shell::{Screen, Shell};
+#[allow(unused_imports)]
+use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::{
+    ActiveTheme, Disableable, Sizable,
+    button::{Button, ButtonVariants},
+    scroll::ScrollableElement,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use labtrack_core::event::{Action, Class, Target};
+use labtrack_core::report::{row, says};
+use labtrack_core::state::{Body, Exposure};
+use std::collections::HashMap;
+
+impl Shell {
+    pub fn detail(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let panel = div().w(px(348.)).flex_none().h_full().border_l_1().border_color(cx.theme().border).bg(cx.theme().sidebar);
+        let Some((t, n)) = self.selected() else {
+            return panel.p_4().child(faint(cx).child("Select a vessel or sample to see it here.")).into_any_element();
+        };
+        let targets = self.targets();
+        let plate = matches!(n.body, Body::Wells(_));
+        let vessel = n.class == Class::Vessel;
+        let sample = self.lib.sample(&n.kind);
+        let ready = !targets.is_empty();
+        let from = if vessel { "vessel" } else { &n.kind };
+        let choices = self.lib.samples_from(from, &t.kind);
+        let line = |name: &str, v: String| {
+            (!v.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .gap_2()
+                    .text_sm()
+                    .child(div().w(px(92.)).flex_none().text_color(cx.theme().muted_foreground).child(name.to_string()))
+                    .child(div().flex_1().min_w_0().child(v))
+            })
+        };
+        let today = chrono::Local::now().date_naive();
+        let r = row(t, n);
+        let count = n.count().map(|c| {
+            let placed: Option<u32> = n.spots().iter().map(|(_, s)| s.placed).sum();
+            format!("{c} of {}", placed.unwrap_or(c))
+        });
+        let ended = n.spots().iter().filter_map(|(_, s)| s.ended.clone()).max_by_key(|e| e.date).filter(|_| !n.active());
+        let parents: Vec<_> = n.from.iter().map(|s| (s.target.node, t.code(&s.target))).collect();
+
+        // Exposures: of the chosen wells, or of the whole.
+        let shown: Vec<&Exposure> = match plate && ready {
+            true => {
+                let mut seen = vec![];
+                targets.iter().filter_map(|x| t.spot(x)).flat_map(|s| &s.exposures).for_each(|x| {
+                    if !seen.iter().any(|y: &&Exposure| y.event == x.event) {
+                        seen.push(x);
+                    }
+                });
+                seen
+            }
+            false => n.exposures(),
+        };
+        let mut on_wells: HashMap<_, Vec<String>> = HashMap::new();
+        for (w, s) in n.spots() {
+            for x in &s.exposures {
+                on_wells.entry(x.event).or_default().extend(w.map(String::from));
+            }
+        }
+        let all_wells = n.spots().len();
+        let exposures = shown.iter().map(|x| {
+            let days = match x.until {
+                None if vessel && n.active() => format!("{} · day {}", x.from, (today - x.from).num_days()),
+                None => x.from.to_string(),
+                Some(u) => format!("{} to {} ({} days)", x.from, u, (u - x.from).num_days()),
+            };
+            let wells =
+                on_wells.get(&x.event).filter(|w| plate && w.len() < all_wells).map(|w| labtrack_core::wells::short(w)).unwrap_or_default();
+            let event = x.event;
+            div()
+                .py_1p5()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div().text_sm().when(x.until.is_some(), |d| d.text_color(cx.theme().muted_foreground)).child(x.detail.clone()),
+                        )
+                        .child(faint(cx).child([days, wells].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "))),
+                )
+                .when(vessel && ready && x.until.is_none(), |d| {
+                    d.child(
+                        Button::new(SharedString::from(format!("withdraw-{event}")))
+                            .ghost()
+                            .xsmall()
+                            .label("Withdraw")
+                            .on_click(cx.listener(move |this, _, window, cx| this.ask(Ask::Withdraw(event), window, cx))),
+                    )
+                })
+        });
+        let exposures: Vec<Div> = exposures.collect();
+
+        let act = |id: &'static str, label: &str, on: bool, ask: fn(&Shell) -> Ask| {
+            Button::new(id).small().outline().label(label.to_string()).disabled(!on).on_click(cx.listener(move |this, _, window, cx| {
+                let ask = ask(this);
+                this.ask(ask, window, cx)
+            }))
+        };
+        let mut actions = div().flex().flex_wrap().gap_2();
+        if vessel {
+            actions =
+                actions
+                    .child(act("do-apply", "Apply condition", ready, |_| Ask::Apply))
+                    .child(act("do-passage", "Passage", ready, |_| Ask::Passage));
+        }
+        if sample.is_some_and(|s| s.seeds) {
+            actions = actions.child(act("do-passage", "Thaw", ready, |_| Ask::Passage));
+        }
+        if !choices.is_empty() {
+            actions =
+                actions.child(act("do-take", if vessel { "Fix / take sample" } else { "Embed / section" }, ready, |_| Ask::Take(None)));
+        }
+        if sample.is_some_and(|s| s.stain.is_some()) {
+            actions = actions.child(act("do-stain", "Stain", ready, |this| Ask::Stain(this.track.zip(this.node).into_iter().collect())));
+        }
+        if targets.len() == 1 && t.spot(&targets[0]).is_some_and(|s| s.count.is_some()) {
+            actions = actions.child(act("do-count", "Count again", true, |_| Ask::Count));
+        }
+        if sample.is_none_or(|s| s.stored) {
+            actions = actions.child(act("do-store", "Store", n.active(), |_| Ask::Store));
+        }
+        actions = actions.child(act("do-note", "Note", true, |_| Ask::Note)).child(act("do-discard", "Discard", ready, |_| Ask::Discard));
+
+        let mut history = t.history(n.id);
+        history.reverse();
+        let more = history.len().saturating_sub(6);
+        if !self.all_history {
+            history.truncate(6);
+        }
+        let node = n.id;
+        let track = t.id;
+        let history: Vec<Div> = history
+            .into_iter()
+            .map(|e| {
+                let fix = t.voided.get(&e.id).and_then(|c| t.events.iter().find(|x| x.id == *c));
+                let id = e.id;
+                div()
+                    .py_1p5()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(div().flex().items_center().child(faint(cx).flex_1().child(format!("{}  {}", e.date, e.by))).when(
+                        fix.is_none() && !matches!(e.action, Action::TrackStarted { .. }),
+                        |d| {
+                            d.child(
+                                Button::new(SharedString::from(format!("void-{id}")))
+                                    .ghost()
+                                    .xsmall()
+                                    .label("Correct")
+                                    .on_click(cx.listener(move |this, _, window, cx| this.ask(Ask::Void(id), window, cx))),
+                            )
+                        },
+                    ))
+                    .child(
+                        div().text_sm().when(fix.is_some(), |d| d.line_through().text_color(cx.theme().muted_foreground)).child(says(t, e)),
+                    )
+                    .when(!e.note.is_empty(), |d| d.child(div().text_sm().italic().child(e.note.clone())))
+                    .when_some(fix, |d, c| d.child(faint(cx).child(format!("Taken back {} {}: {}", c.date, c.by, c.note))))
+            })
+            .collect();
+        let heading = |text: &str| div().pt_2().font_semibold().text_sm().child(text.to_string());
+
+        let content =
+            div()
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().flex().gap_3().items_center().child(self.picture(t, n, 48.)).child(
+                    div().min_w_0().child(div().text_lg().font_bold().child(n.code.clone())).child(div().text_sm().child(
+                        [n.kind_name.clone(), n.label.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
+                    )),
+                ))
+                .when_some(ended, |d, e| {
+                    d.child(div().px_2().py_1().rounded_md().bg(cx.theme().muted).text_sm().child(format!(
+                        "{} on {}",
+                        if e.discarded { "Discarded" } else { "Used up" },
+                        e.date
+                    )))
+                })
+                .children(line("Remaining", count.unwrap_or_default()))
+                .children(line(
+                    "Day today",
+                    if vessel && n.active() { t.age(today).map(|a| a.to_string()).unwrap_or_default() } else { String::new() },
+                ))
+                .children(line("Age", if vessel { String::new() } else { r.age.map(|a| format!("day {a}")).unwrap_or_default() }))
+                .children(line("Fixed", r.fixed.map(|f| f.to_string()).unwrap_or_default()))
+                .children(line("Made", format!("{}, {}", n.created, n.by)))
+                .children(line("Passage", n.passage.map(|p| p.to_string()).unwrap_or_default()))
+                .children(line("Stored in", n.location.clone()))
+                .children(line("Details", n.detail.clone()))
+                .children(line("Of", t.about.values().map(|a| a.text.clone()).collect::<Vec<_>>().join(", ")))
+                .when(!parents.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_sm()
+                            .child(div().w(px(92.)).flex_none().text_color(cx.theme().muted_foreground).child("From"))
+                            .child(div().flex().flex_wrap().gap_1().children(parents.into_iter().map(|(id, code)| {
+                                Button::new(SharedString::from(format!("from-{id}-{code}"))).xsmall().outline().label(code).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.screen = Screen::Tracking;
+                                        this.select(track, Some(id), cx)
+                                    }),
+                                )
+                            }))),
+                    )
+                })
+                .when(plate, |d| {
+                    let grid = matches!(self.screen, Screen::Plates);
+                    let chosen: Vec<String> = targets.iter().filter_map(|x| x.well.clone()).collect();
+                    let d = if grid { d } else { d.child(div().pt_1().child(self.well_grid(t, n, 304., cx))) };
+                    d.child(div().text_sm().font_semibold().text_color(rgb(look::TEAL)).child(match chosen.is_empty() {
+                        true => "Choose wells on the plate to work with them".to_string(),
+                        false => format!("Chosen: {}", labtrack_core::wells::short(&chosen)),
+                    }))
+                })
+                .child(div().pt_1().child(actions))
+                .child(heading(if plate && ready { "Exposed to (chosen wells)" } else { "Exposed to" }))
+                .when(exposures.is_empty(), |d| d.child(faint(cx).child("Nothing recorded.")))
+                .children(exposures)
+                .when(plate, |d| d.children(self.taken_from(t, n, &targets, cx)))
+                .child(heading("History"))
+                .children(history)
+                .when(more > 0 && !self.all_history, |d| {
+                    d.child(Button::new("more-history").ghost().xsmall().label(format!("Show {more} more")).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.all_history = true;
+                            cx.notify();
+                        },
+                    )))
+                })
+                .when(t.nodes.first().is_some_and(|f| f.id == node) && !t.note.is_empty(), |d| {
+                    d.child(heading("Notes at the start")).child(div().text_sm().child(t.note.clone()))
+                });
+        panel.child(div().size_full().overflow_y_scrollbar().child(content)).into_any_element()
+    }
+
+    /// What was taken from the chosen wells (or the whole plate), to go to.
+    fn taken_from(
+        &self,
+        t: &labtrack_core::state::Track,
+        n: &labtrack_core::state::Node,
+        chosen: &[Target],
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        // (Wells that are used up can't be chosen as targets, but what came from them is what one looks for.)
+        let wells: Vec<&String> = self.wells.iter().collect();
+        let fits = |w: &Option<String>| wells.is_empty() && chosen.is_empty() || w.as_ref().is_some_and(|w| wells.contains(&w));
+        let taken: Vec<_> = t.children(n.id).filter(|c| c.from.iter().any(|s| s.target.node == n.id && fits(&s.target.well))).collect();
+        let track = t.id;
+        (!taken.is_empty()).then(|| {
+            div().child(div().pt_2().pb_1().font_semibold().text_sm().child("Taken from it")).child(
+                div().flex().flex_col().gap_1().children(taken.into_iter().map(|c| {
+                    let wells: Vec<String> = c.from.iter().filter_map(|s| s.target.well.clone()).collect();
+                    let id = c.id;
+                    let text = format!("{}  {}  {}  {}", c.code, c.kind_name, labtrack_core::wells::short(&wells), c.created);
+                    div()
+                        .id(SharedString::from(format!("taken-{id}")))
+                        .text_xs()
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(rgb(look::TEAL)))
+                        .child(text)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select(track, Some(id), cx);
+                            if this.screen == Screen::Plates {
+                                this.screen = Screen::Tracking;
+                            }
+                        }))
+                })),
+            )
+        })
+    }
+
+    pub fn picture(&self, t: &labtrack_core::state::Track, n: &labtrack_core::state::Node, side: f32) -> Div {
+        match n.class {
+            Class::Vessel => look::vessel(
+                self.lib.vessel(&n.kind).map(|v| v.form).unwrap_or_default(),
+                n.count(),
+                t.nodes.first().is_some_and(|f| f.id == n.id),
+                !n.active(),
+                side,
+            ),
+            Class::Sample => look::sample(self.lib.sample(&n.kind).map_or("tube", |s| &s.form), !n.stains().is_empty(), !n.active(), side),
+        }
+    }
+}

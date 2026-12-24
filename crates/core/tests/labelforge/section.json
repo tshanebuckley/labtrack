@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "section",
+  "name": "Section",
+  "description": "One tissue section on the slide: its position (left, middle, right) and the stains on it.",
+  "kind": "set",
+  "input": "text",
+  "fields": [
+    { "key": "position", "label": "Position", "type": "dropdown", "allowCustom": false, "unique": true, "required": true,
+      "options": [ { "value": "Left", "short": "L" }, { "value": "Middle", "short": "M" }, { "value": "Right", "short": "R" } ] },
+    { "key": "stains", "label": "Stains", "type": "items", "condition": "antibody_stain", "minItems": 1, "maxItems": 4 }
+  ],
+  "format": "{position|short}: {stains}",
+  "detailFormat": "{position|short}: {stains}",
+  "joiner": " / "
+}

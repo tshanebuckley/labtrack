@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "tissue",
+  "name": "Tissue",
+  "description": "Free text, one value for the whole batch.",
+  "kind": "single",
+  "input": "text",
+  "options": [ "Liver", "Kidney", "Brain", "Lung", "Heart", "Spleen" ],
+  "default": "",
+  "maxLength": 10,
+  "required": true
+}

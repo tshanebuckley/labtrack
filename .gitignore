@@ -1,0 +1,10 @@
+target/
+# Lab data: never commit it.
+*.db
+*.db-journal
+exports/
+backups/
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "imaging",
+  "name": "Imaging",
+  "prefix": "IM",
+  "form": "image",
+  "takes": "none",
+  "stored": false,
+  "from": [
+    "vessel"
+  ],
+  "fields": [
+    {
+      "key": "microscope",
+      "label": "Microscope",
+      "type": "text"
+    },
+    {
+      "key": "files",
+      "label": "Where the images are",
+      "type": "text"
+    }
+  ],
+  "description": "Live images taken; the culture goes on.",
+  "order": 6
+}

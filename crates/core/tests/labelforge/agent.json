@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "agent",
+  "name": "Agent",
+  "description": "One compound, antiviral, cytokine or other agent and its concentration. Used inside Treatment.",
+  "kind": "set",
+  "input": "text",
+  "fields": [
+    { "key": "name", "label": "Agent", "type": "dropdown", "allowCustom": true, "required": true, "maxLength": 12,
+      "options": [ "5BVdU", "IFN-alpha", "IFN-beta", "IFN-gamma", "Remdesivir", "Sofosbuvir", "Ganciclovir", "Acyclovir", "DMSO" ] },
+    { "key": "conc", "label": "Concentration", "type": "number", "maxLength": 8, "placeholder": "10",
+      "units": [ { "value": "µM", "short": "µM" }, { "value": "nM", "short": "nM" }, { "value": "mM", "short": "mM" },
+                 { "value": "ng/mL", "short": "ng/mL" }, { "value": "µg/mL", "short": "µg/mL" }, { "value": "U/mL", "short": "U/mL" } ] }
+  ],
+  "format": "{name} {conc}",
+  "detailFormat": "{name} {conc}",
+  "joiner": "+"
+}

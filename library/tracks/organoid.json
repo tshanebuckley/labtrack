@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "organoid",
+  "name": "Organoids",
+  "counted": true,
+  "age": true,
+  "passages": false,
+  "about": [
+    "organoid_type",
+    "cell_line"
+  ],
+  "vessel": "dish_10cm",
+  "order": 0
+}

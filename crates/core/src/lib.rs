@@ -1,0 +1,26 @@
+//! labtrack's core: what is tracked, the rules, and how it is stored. No interface: everything the
+//! app does can be done from here (see docs/architecture.md).
+//!
+//! - [`library`]: what can be tracked and recorded, read from JSON files (conditions as in LabelForge).
+//! - [`event`]: what happened, one dated entry at a time. Entries are never changed.
+//! - [`state`]: how things are now, worked out from the events; every rule is checked there.
+//! - [`store`]: the SQLite file, and tracking graphs in and out of it.
+//! - [`make`]: the entries for what a person does at the bench (passage, fix, stain).
+//! - [`report`]: tables, CSV, and metadata for recap.
+
+pub mod condition;
+pub mod demo;
+pub mod error;
+pub mod event;
+pub mod library;
+pub mod make;
+pub mod report;
+pub mod state;
+pub mod store;
+pub mod wells;
+
+pub use error::{Error, Result};
+
+/// A condition's or sample's values by field key, as LabelForge stores them: text, a number's unit
+/// under `<key>_unit`, and lists of records for `items` fields.
+pub type Record = serde_json::Map<String, serde_json::Value>;

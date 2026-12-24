@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "rna_lysate",
+  "name": "RNA lysate",
+  "prefix": "RL",
+  "form": "tube",
+  "takes": "count",
+  "pool": true,
+  "from": [
+    "vessel"
+  ],
+  "fields": [
+    {
+      "key": "buffer",
+      "label": "Lysis reagent",
+      "type": "dropdown",
+      "allowCustom": true,
+      "options": [
+        "TRIzol",
+        "Buffer RLT"
+      ]
+    },
+    {
+      "key": "volume",
+      "label": "Volume",
+      "type": "number",
+      "units": [
+        "µL",
+        "mL"
+      ]
+    }
+  ],
+  "description": "RNA lysate for RT-qPCR or sequencing.",
+  "order": 5
+}

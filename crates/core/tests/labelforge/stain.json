@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "stain",
+  "name": "Stain",
+  "description": "One stain for the whole batch.",
+  "kind": "single",
+  "input": "dropdown",
+  "allowCustom": true,
+  "options": [
+    "H&E",
+    "DAPI",
+    "IHC",
+    "PAS",
+    { "value": "Masson's trichrome", "short": "MT" },
+    { "value": "Unstained", "short": "US" }
+  ],
+  "default": "H&E",
+  "maxLength": 8,
+  "required": true
+}

@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "id": "medium",
+  "name": "Medium",
+  "description": "The medium the culture is in. Applying a new one ends the one before it (replaces).",
+  "kind": "single",
+  "input": "text",
+  "replaces": true,
+  "fields": [
+    {
+      "key": "name",
+      "label": "Medium",
+      "type": "dropdown",
+      "allowCustom": true,
+      "required": true,
+      "options": [
+        "mTeSR Plus",
+        {
+          "value": "Neural induction medium",
+          "short": "NIM"
+        },
+        {
+          "value": "Neural maintenance medium",
+          "short": "NMM"
+        },
+        {
+          "value": "Organoid differentiation medium",
+          "short": "ODM"
+        },
+        "DMEM + 10% FBS",
+        "DMEM + 2% FBS"
+      ]
+    },
+    {
+      "key": "supplements",
+      "label": "Supplements",
+      "type": "text",
+      "placeholder": "e.g. BDNF 20 ng/mL"
+    }
+  ],
+  "format": "{name|short}",
+  "detailFormat": "{name} {supplements}"
+}

@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "timepoint",
+  "name": "Timepoint",
+  "description": "Type any timepoint, or tap a suggestion.",
+  "kind": "set",
+  "input": "text",
+  "options": [ "0h", "1h", "2h", "6h", "12h", "24h", "48h", "72h", "7d" ],
+  "default": ["0h", "2h", "6h", "24h"],
+  "maxLength": 6,
+  "required": true
+}

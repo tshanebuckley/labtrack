@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "id": "panel",
+  "name": "Staining panel",
+  "description": "The sections and stains on a slide. Use one panel if every slide is stained the same way; add more panels and each gets its own slides.",
+  "kind": "set",
+  "input": "text",
+  "maxItems": 12,
+  "fields": [
+    {
+      "key": "name",
+      "label": "Panel name (optional)",
+      "type": "text",
+      "placeholder": "e.g. Neural markers",
+      "maxLength": 16
+    },
+    {
+      "key": "sections",
+      "label": "Sections",
+      "type": "items",
+      "condition": "section",
+      "minItems": 1,
+      "maxItems": 3
+    }
+  ],
+  "format": "{name}",
+  "detailFormat": "{name}: {sections}",
+  "joiner": ", ",
+  "default": [
+    {
+      "name": "",
+      "sections": [
+        {
+          "position": "Left",
+          "stains": [
+            {
+              "target": "",
+              "dilution": "",
+              "host": "",
+              "color": ""
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

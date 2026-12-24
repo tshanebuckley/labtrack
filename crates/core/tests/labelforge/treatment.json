@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "treatment",
+  "name": "Treatment",
+  "description": "One or more agents given together (e.g. 5BVdU + IFN-alpha), when they were applied and withdrawn, and the time since withdrawal (dw or hw). Each treatment you add makes its own set of slides.",
+  "kind": "set",
+  "input": "text",
+  "fields": [
+    { "key": "agents", "detailLabel": "", "label": "Agents", "type": "items", "condition": "agent", "minItems": 1, "maxItems": 4 },
+    { "key": "applied", "detailLabel": "applied", "label": "Date applied", "type": "date" },
+    { "key": "withdrawn", "detailLabel": "withdrawn", "label": "Date withdrawn", "type": "date" },
+    { "key": "withdrawal", "detailLabel": "", "label": "Time since withdrawal", "type": "number", "maxLength": 4, "placeholder": "2",
+      "units": [ { "value": "days withdrawal", "short": "dw" }, { "value": "hours withdrawal", "short": "hw" } ] }
+  ],
+  "format": "{agents} {withdrawal}",
+  "joiner": " / "
+}

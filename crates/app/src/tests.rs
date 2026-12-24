@@ -1,0 +1,200 @@
+//! The app, used as a person does: real clicks and typing in a window that isn't shown.
+
+use crate::shell::{Screen, Shell};
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, TestAppContext, Window, base::Root, px, size};
+use labtrack_core::{event::Class, library::Library, store::Store};
+use std::time::Duration;
+
+struct Bench<'a> {
+    cx: &'a mut TestAppContext,
+    window: AnyWindowHandle,
+    shell: Entity<Shell>,
+    _folder: tempfile::TempDir,
+}
+
+impl<'a> Bench<'a> {
+    fn open(cx: &'a mut TestAppContext, demo: bool) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let lib = Library::built_in();
+        let mut store = Store::open(&folder.path().join("t.db")).unwrap();
+        store.set("initials", "SB").unwrap();
+        if demo {
+            labtrack_core::demo::fill(&mut store, &lib).unwrap();
+        }
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let mut shell = None;
+        let path = folder.path().to_path_buf();
+        let window = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+            let view = cx.new(|cx| Shell::new(store, lib, path, window, cx));
+            shell = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        Bench { cx, window: window.into(), shell: shell.unwrap(), _folder: folder }
+    }
+    fn run<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        let r = self.cx.update_window(self.window, |_, window, cx| {
+            window.render_frame(cx);
+            f(window, cx)
+        });
+        self.cx.run_until_parked();
+        r.unwrap()
+    }
+    fn click(&mut self, id: impl Into<gpui_kit::ElementId>) {
+        self.run(|w, cx| w.click(id, cx));
+    }
+    fn wait(&mut self, there: bool) {
+        for _ in 0..100 {
+            if self.run(|w, _| w.try_find("dialog").is_some()) == there {
+                return;
+            }
+            self.cx.executor().advance_clock(Duration::from_millis(20));
+        }
+        panic!("the dialog {}", if there { "did not open" } else { "did not close" });
+    }
+    /// Open a dialog with a button of the window.
+    fn ask(&mut self, id: &'static str) {
+        self.click(id);
+        self.wait(true);
+    }
+    fn press(&mut self, id: impl Into<gpui_kit::ElementId>) {
+        self.run(|w, cx| w.within("dialog").click(id, cx));
+    }
+    fn fill(&mut self, id: impl Into<gpui_kit::ElementId> + Clone, text: &str) {
+        self.run(|w, cx| {
+            w.within("dialog").click(id, cx);
+            w.press(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, cx);
+            w.input(text, cx);
+        });
+    }
+    fn ok(&mut self) {
+        self.press("ok");
+        self.wait(false);
+    }
+    fn read<R>(&mut self, f: impl FnOnce(&Shell) -> R) -> R {
+        self.cx.read(|cx| f(self.shell.read(cx)))
+    }
+}
+
+#[gpui_kit::test]
+fn from_a_source_plate_to_a_fixed_tube(cx: &mut TestAppContext) {
+    let mut b = Bench::open(cx, false);
+    b.ask("new-track");
+    b.fill("track-name", "First");
+    b.fill("day", "60");
+    b.fill(("count", 0usize), "12");
+    // Two forms have a field "value" (organoid type, cell line): the first one missing is named.
+    b.press("ok");
+    b.run(|w, _| assert!(w.within("dialog").try_find("error").is_some(), "the organoid type is missing"));
+    assert!(b.read(|s| s.store.tracks().is_empty()));
+    b.press("cancel");
+    b.wait(false);
+
+    let mut b = Bench::open(b.cx, true);
+    let organoids = b.read(|s| s.store.tracks().iter().find(|t| t.counted).map(|t| (t.id, t.nodes[0].id)).unwrap());
+    let shell = b.shell.clone();
+    b.run(|_, cx| shell.update(cx, |s, cx| s.select(organoids.0, Some(organoids.1), cx)));
+    b.ask("do-passage");
+    b.fill(("count", 0usize), "9");
+    b.press("ok");
+    b.run(|w, _| assert!(w.within("dialog").try_find("error").is_some(), "6 are left; 9 can't be moved"));
+    b.fill(("count", 0usize), "4");
+    b.ok();
+    let (left, dish) = b.read(|s| {
+        let t = s.store.track(organoids.0).unwrap();
+        (t.nodes[0].count(), t.nodes.iter().rfind(|n| n.class == Class::Vessel).unwrap().id)
+    });
+    assert_eq!(left, Some(2));
+    b.run(|_, cx| shell.update(cx, |s, cx| s.select(organoids.0, Some(dish), cx)));
+    b.ask("do-take");
+    b.fill("taken", "4");
+    b.ok();
+    b.read(|s| {
+        let t = s.store.track(organoids.0).unwrap();
+        let tube = t.nodes.last().unwrap();
+        assert_eq!((tube.kind.as_str(), tube.count(), t.node(dish).unwrap().active()), ("fixed_organoids", Some(4), false));
+        assert_eq!(tube.detail, "Fixative: 4% PFA");
+    });
+}
+
+#[gpui_kit::test]
+fn wells_are_chosen_infected_and_lysed(cx: &mut TestAppContext) {
+    let mut b = Bench::open(cx, true);
+    b.click("nav-plates");
+    assert_eq!(b.read(|s| (s.screen, s.selected().unwrap().1.code.clone())), (Screen::Plates, "P-0001".into()));
+    b.click("well-C1");
+    b.click("well-C2");
+    b.click("well-A1"); // used up: chosen, but nothing can be done to it
+    assert_eq!(b.read(|s| s.targets().len()), 2);
+    b.ask("do-apply");
+    b.press("condition-virus_infection");
+    b.fill("field-virus", "Zika virus");
+    b.fill("field-moi", "0.5");
+    b.ok();
+    b.ask("do-take");
+    b.press("sample-rna_lysate");
+    b.ok();
+    b.read(|s| {
+        let (t, plate) = s.selected().unwrap();
+        assert!(!plate.spot(Some("C1")).unwrap().active() && plate.spot(Some("C3")).unwrap().active());
+        let lysates: Vec<_> = t.nodes.iter().rev().take(2).collect();
+        for l in lysates {
+            assert_eq!(l.kind, "rna_lysate");
+            assert!(l.exposures().iter().any(|x| x.text == "ZIKV MOI 0.5"), "{:?}", l.exposures());
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn slides_are_stained_on_one_sheet(cx: &mut TestAppContext) {
+    let mut b = Bench::open(cx, true);
+    b.click("nav-staining");
+    let waiting = b.read(|s| {
+        s.store
+            .tracks()
+            .iter()
+            .flat_map(|t| &t.nodes)
+            .filter(|n| n.kind == "slide" && n.stains().is_empty())
+            .map(|n| n.id)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(waiting.len(), 4);
+    let (shell, tick) = (b.shell.clone(), waiting.clone());
+    b.run(|_, cx| {
+        shell.update(cx, |s, cx| {
+            s.ticked = tick.into_iter().collect();
+            cx.notify();
+        })
+    });
+    b.ask("stain-ticked");
+    b.fill("stain-0-0-target", "ICP8");
+    b.fill("stain-0-0-color", "Green");
+    b.fill("stain-0-1-target", "SOX2");
+    b.fill("stain-0-1-color", "Red");
+    b.ok();
+    b.read(|s| {
+        let all: Vec<_> = s.store.tracks().iter().flat_map(|t| &t.nodes).filter(|n| waiting.contains(&n.id)).collect();
+        for n in all {
+            let stains = n.stains();
+            let regions = labtrack_core::report::stain_regions(stains[0]);
+            assert_eq!(regions.iter().map(|r| (r.0.as_str(), r.1.len())).collect::<Vec<_>>(), [("Left", 1), ("Middle", 1)]);
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn every_screen_draws_with_and_without_data(cx: &mut TestAppContext) {
+    let mut b = Bench::open(cx, false);
+    for demo in [false, true] {
+        for screen in ["nav-tracking", "nav-plates", "nav-samples", "nav-staining", "nav-settings"] {
+            b.click(screen);
+            b.run(|_, _| ());
+        }
+        if !demo {
+            b = Bench::open(b.cx, true);
+        }
+    }
+}

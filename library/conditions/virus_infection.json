@@ -1,0 +1,89 @@
+{
+  "schemaVersion": 1,
+  "id": "virus_infection",
+  "name": "Virus infection",
+  "description": "Virus, strain, MOI and time since infection. labtrack keeps the date of infection itself (the day the condition is applied).",
+  "kind": "set",
+  "input": "text",
+  "fields": [
+    {
+      "key": "virus",
+      "detailLabel": "",
+      "label": "Virus",
+      "type": "dropdown",
+      "allowCustom": true,
+      "required": true,
+      "maxLength": 12,
+      "options": [
+        {
+          "value": "Zika virus",
+          "short": "ZIKV"
+        },
+        {
+          "value": "SARS-CoV-2",
+          "short": "SARS2"
+        },
+        {
+          "value": "Cytomegalovirus",
+          "short": "HCMV"
+        },
+        {
+          "value": "Herpes simplex virus 1",
+          "short": "HSV1"
+        },
+        {
+          "value": "Enterovirus D68",
+          "short": "EV-D68"
+        },
+        {
+          "value": "Mock",
+          "short": "Mock"
+        }
+      ]
+    },
+    {
+      "key": "strain",
+      "detailLabel": "strain",
+      "label": "Strain",
+      "type": "text",
+      "maxLength": 12,
+      "placeholder": "e.g. PRVABC59"
+    },
+    {
+      "key": "moi",
+      "detailLabel": "",
+      "label": "MOI",
+      "type": "number",
+      "prefix": "MOI ",
+      "maxLength": 6,
+      "placeholder": "0.1",
+      "options": [
+        "0.01",
+        "0.1",
+        "0.5",
+        "1",
+        "5"
+      ]
+    },
+    {
+      "key": "time",
+      "detailLabel": "",
+      "label": "Planned time post infection",
+      "type": "number",
+      "maxLength": 4,
+      "placeholder": "3",
+      "units": [
+        {
+          "value": "days post infection",
+          "short": "dpi"
+        },
+        {
+          "value": "hours post infection",
+          "short": "hpi"
+        }
+      ]
+    }
+  ],
+  "format": "{virus|short} {strain} {moi} {time}",
+  "joiner": " / "
+}

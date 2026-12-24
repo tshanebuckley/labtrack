@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "coverslip",
+  "name": "Coverslip",
+  "prefix": "CV",
+  "form": "coverslip",
+  "takes": "all",
+  "fixes": true,
+  "coverslip": true,
+  "stain": "panel",
+  "from": [
+    "vessel"
+  ],
+  "fields": [
+    {
+      "key": "fixative",
+      "label": "Fixative",
+      "type": "dropdown",
+      "allowCustom": true,
+      "options": [
+        "4% PFA",
+        "Methanol"
+      ],
+      "default": "4% PFA"
+    }
+  ],
+  "description": "A coverslip taken out of its well and fixed.",
+  "order": 3
+}

@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "cell_line",
+  "name": "Cell line",
+  "kind": "single",
+  "input": "dropdown",
+  "allowCustom": true,
+  "options": [ "H9", "H1", "WTC-11", "KOLF2.1J", "HUES66", "PGP1" ],
+  "default": "",
+  "maxLength": 10,
+  "required": true
+}

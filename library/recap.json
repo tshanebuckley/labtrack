@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "description": "The metadata labtrack gives recap for a stained slide or coverslip: recap's field, and where it comes from. from: slide | age_days | fixed_on | stained_on | stains | <condition> | <condition>.<field>; unit: only when the value was typed in this unit; dpi: days from that condition to fixation.",
+  "fields": [
+    {
+      "field": "slide",
+      "from": "slide"
+    },
+    {
+      "field": "viral_strain",
+      "from": "virus_infection.strain"
+    },
+    {
+      "field": "virus",
+      "from": "virus_infection.virus"
+    },
+    {
+      "field": "moi",
+      "from": "virus_infection.moi"
+    },
+    {
+      "field": "hours_post_infection",
+      "from": "virus_infection.time",
+      "unit": "hours post infection"
+    },
+    {
+      "field": "days_post_infection",
+      "from": "virus_infection",
+      "dpi": true
+    },
+    {
+      "field": "organoid_age_days",
+      "from": "age_days"
+    },
+    {
+      "field": "treatment",
+      "from": "treatment"
+    },
+    {
+      "field": "medium",
+      "from": "medium"
+    },
+    {
+      "field": "cell_line",
+      "from": "cell_line"
+    },
+    {
+      "field": "organoid_type",
+      "from": "organoid_type"
+    },
+    {
+      "field": "cell_type",
+      "from": "cell_type"
+    },
+    {
+      "field": "stains",
+      "from": "stains"
+    },
+    {
+      "field": "stained_on",
+      "from": "stained_on"
+    },
+    {
+      "field": "fixed_on",
+      "from": "fixed_on"
+    }
+  ]
+}

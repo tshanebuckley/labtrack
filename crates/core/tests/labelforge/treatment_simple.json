@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "treatment_simple",
+  "name": "Treatment",
+  "description": "Each treatment gets its own labels. Short forms are used where a template asks for {treatment|short}.",
+  "kind": "set",
+  "input": "dropdown",
+  "allowCustom": true,
+  "options": [
+    { "value": "Vehicle", "short": "Veh" },
+    { "value": "Untreated", "short": "UT" },
+    { "value": "Control", "short": "Ctrl" },
+    "Drug A",
+    "Drug B"
+  ],
+  "default": ["Vehicle", "Drug A"],
+  "maxLength": 14,
+  "required": true
+}

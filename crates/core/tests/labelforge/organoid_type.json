@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "organoid_type",
+  "name": "Organoid type",
+  "kind": "single",
+  "input": "dropdown",
+  "allowCustom": true,
+  "options": [
+    { "value": "Cortical", "short": "Ctx" }, { "value": "Cerebral", "short": "Cer" }, { "value": "Midbrain", "short": "MB" },
+    { "value": "Retinal", "short": "Ret" }, { "value": "Intestinal", "short": "Int" }, { "value": "Kidney", "short": "Kid" },
+    { "value": "Liver", "short": "Liv" }
+  ],
+  "default": "",
+  "maxLength": 10,
+  "required": true
+}

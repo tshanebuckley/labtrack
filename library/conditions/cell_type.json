@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "cell_type",
+  "name": "Cell type",
+  "kind": "single",
+  "input": "text",
+  "options": [
+    "iPSC",
+    "hESC",
+    "Neural progenitor",
+    "Neuron",
+    "Astrocyte",
+    "Vero",
+    "HEK293T",
+    "HFF"
+  ],
+  "default": "",
+  "maxLength": 30,
+  "required": false
+}

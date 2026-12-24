@@ -135,6 +135,16 @@ impl Shell {
             actions =
                 actions.child(act("do-stain", "Stain", ready && open, |this| Ask::Stain(this.track.zip(this.node).into_iter().collect())));
         }
+        if self.has_label(n) {
+            let one = (t.id, n.id);
+            actions = actions.child(
+                Button::new("do-label")
+                    .small()
+                    .outline()
+                    .label("Label")
+                    .on_click(cx.listener(move |this, _, window, cx| this.labels(&[one], window, cx))),
+            );
+        }
         if targets.len() == 1 && t.spot(&targets[0]).is_some_and(|s| s.count.is_some()) {
             actions = actions.child(act("do-count", "Count again", open, |_| Ask::Count));
         }

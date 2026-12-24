@@ -72,7 +72,7 @@ pub struct Shell {
     /// Samples screen: the kind shown (none: all), and whether those used up are.
     pub kind: Option<String>,
     pub gone: bool,
-    /// Staining screen: the stained ones, not those to stain; and the ones ticked.
+    /// Staining screen: the stained ones, not those to stain. `ticked`: there and on the samples screen.
     pub stained: bool,
     pub ticked: BTreeSet<Uuid>,
     /// Groups of like samples opened in the graph: what they came from, their kind and day.
@@ -123,6 +123,9 @@ impl Shell {
     }
 
     pub fn open(&mut self, screen: Screen, cx: &mut Context<Self>) {
+        if self.screen != screen {
+            self.ticked.clear();
+        }
         self.screen = screen;
         let plate = |n: &&Node| matches!(n.body, Body::Wells(_));
         if screen == Screen::Plates && !self.selected().is_some_and(|(_, n)| plate(&n)) {

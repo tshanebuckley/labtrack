@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- **Labels.** Ticked slides or tubes are shown as a QR code that LabelForge scans to print a label for each, with all their details.
+- The samples table has tick boxes.
+
 ## 0.2.0
 
 - **Times.** Every entry has its time as well as its day. recap gets hours post infection worked out from them.

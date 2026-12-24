@@ -6,6 +6,7 @@
 //! - [`state`]: how things are now, worked out from the events; every rule is checked there.
 //! - [`store`]: the SQLite file, and tracking graphs in and out of it.
 //! - [`make`]: the entries for what a person does at the bench (passage, fix, stain).
+//! - [`share`]: slides and tubes in the vocabulary shared with LabelForge.
 //! - [`report`]: tables, CSV, and metadata for recap.
 
 pub mod condition;
@@ -15,6 +16,7 @@ pub mod event;
 pub mod library;
 pub mod make;
 pub mod report;
+pub mod share;
 pub mod state;
 pub mod store;
 pub mod wells;

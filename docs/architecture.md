@@ -20,6 +20,7 @@ app (GPUI)  ──►  core (no interface)
 | `state` | How things are, worked out from the events. Every rule is here. |
 | `make` | The entries for what a person does (start, passage, take, apply, stain). The dialogs only fill in its structs. |
 | `store` | The SQLite file; tracking graphs in and out. |
+| `share` | Samples as a labdomain document, for the QR codes LabelForge scans. |
 | `report` | The inventory table, CSV, metadata for recap, entries in words. |
 
 ## Decisions
@@ -58,6 +59,12 @@ discarded; an entry dated before it is still accepted. Nothing is moved or delet
 
 **Old and new files.** `PRAGMA user_version` is the schema's number. An older file is copied to `backups/` and
 upgraded; a newer one is refused. Add a step to `MIGRATIONS` to change the schema.
+
+**Other programs read labdomain, not labtrack.** What passes between programs is a document in
+[labdomain](https://github.com/tshanebuckley/labdomain)'s vocabulary (`lab:1`), a repository of its own with libraries for Rust,
+.NET and Python. It holds what a sample is, not how a label looks: that is LabelForge's. All of it is in the QR code, so there is no
+pairing, server or shared file. `vendor/labdomain` is a copy of its Rust crate, so that labtrack builds by itself; once that
+repository is on GitHub, a git dependency with a tag can take its place.
 
 ## Common changes
 

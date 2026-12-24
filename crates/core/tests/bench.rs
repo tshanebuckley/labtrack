@@ -6,7 +6,7 @@ use labtrack_core::library::Library;
 use labtrack_core::make::{self, *};
 use labtrack_core::state::in_short;
 use labtrack_core::store::Store;
-use labtrack_core::{Record, demo, report};
+use labtrack_core::{Record, demo, report, share};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -417,4 +417,39 @@ fn studies_are_found_by_what_was_done() {
     assert_eq!(found(&["map2"]), ["Cortical organoids, HSV-1 and acyclovir"]);
     assert_eq!(found(&["written up"]), ["Zika virus pilot"]);
     assert!(found(&["acyclovir", "zika"]).is_empty());
+}
+
+#[test]
+fn labels_for_labelforge_hold_every_detail() {
+    let (_tmp, mut s, lib) = open();
+    demo::fill(&mut s, &lib).unwrap();
+    let find = |codes: &[&str]| -> Vec<_> {
+        codes.iter().map(|c| s.tracks().iter().find_map(|t| Some((t, t.nodes.iter().find(|n| n.code == *c)?))).unwrap()).collect()
+    };
+    let doc = share::labels(&find(&["SL-0004", "SL-0001"]), &lib).unwrap();
+    let slide = &doc.items[0];
+    assert_eq!((slide.what.as_str(), slide.age_days, slide.of["cell_line"].as_str()), ("slide", Some(71), "H9"));
+    let hsv = slide.exposures.iter().find(|x| x.condition == "virus_infection").unwrap();
+    assert_eq!((&hsv.record["time"], &hsv.record["time_unit"]), (&json!("4"), &json!("days post infection")));
+    assert_eq!(slide.stains[0].record["sections"].as_array().unwrap().len(), 3);
+    let of = |k: &str| slide.details.get(k).map(String::as_str);
+    assert_eq!((of("Section thickness"), of("Fixative"), of("From")), (Some("20 µm"), Some("4% PFA"), Some("BL-0002")));
+    assert_eq!(slide.place.as_ref().unwrap().box_name, "Slides 11");
+    // It reads back whole, from as many codes as it takes.
+    let tubes = find(&["RL-0001", "RL-0002", "RL-0003", "RL-0004", "RL-0005", "RL-0006", "PL-0001", "FV-0001", "FX-0002", "BL-0001"]);
+    let doc = share::labels(&tubes, &lib).unwrap();
+    assert_eq!(doc.items[4].details["From"], "P-0001 A5");
+    let codes = doc.codes().unwrap();
+    let mut parts = labdomain::Parts::default();
+    let back = codes.iter().map(|c| parts.add(labdomain::Doc::read(c).unwrap())).last().unwrap().unwrap();
+    assert_eq!(back, doc);
+    let no = |codes: &[&str]| share::labels(&find(codes), &lib).unwrap_err().to_string();
+    assert!(no(&["SL-0001", "RL-0001"]).contains("Slides and tubes"));
+    assert!(no(&["IM-0001"]).contains("has no label"));
+    if let Ok(dir) = std::env::var("LABTRACK_LABELS_OUT") {
+        // (to try them on LabelForge itself)
+        std::fs::write(format!("{dir}/tubes.txt"), codes.join("\n")).unwrap();
+        let slides = share::labels(&find(&["SL-0001", "SL-0004", "SL-0005", "CV-0001"]), &lib).unwrap();
+        std::fs::write(format!("{dir}/slides.txt"), slides.codes().unwrap().join("\n")).unwrap();
+    }
 }

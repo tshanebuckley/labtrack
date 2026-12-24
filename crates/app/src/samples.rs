@@ -5,7 +5,7 @@ use crate::look::{self, faint};
 use crate::shell::Shell;
 #[allow(unused_imports)]
 use gpui_kit::component::StyledExt as _;
-use gpui_kit::component::{ActiveTheme, Selectable, Sizable, button::Button, checkbox::Checkbox, input::Input};
+use gpui_kit::component::{ActiveTheme, Disableable, Selectable, Sizable, button::Button, checkbox::Checkbox, input::Input};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use labtrack_core::report::{self, Row};
@@ -56,14 +56,27 @@ impl Shell {
             let d = div().px_2().min_w_0();
             if w == 0. { d.flex_1() } else { d.w(px(w)).flex_none() }
         };
+        let count = rows.len();
+        let ticked: Vec<(uuid::Uuid, uuid::Uuid)> =
+            rows.iter().filter(|r| r.active && self.ticked.contains(&r.node)).rev().map(|r| (r.track, r.node)).collect();
+        let marks = self.ticked.clone();
+        // (An image has no label.)
+        let things: Vec<String> = self.lib.samples.iter().filter(|s| s.stored).map(|s| s.id.clone()).collect();
+        let all: Vec<uuid::Uuid> = rows.iter().filter(|r| r.active && things.contains(&r.kind)).map(|r| r.node).collect();
+        let every = !all.is_empty() && all.iter().all(|n| marks.contains(n));
         let head = div()
             .flex()
             .py_2()
             .bg(rgb(0xEAF1FB))
             .text_sm()
             .font_semibold()
+            .child(div().w(px(34.)).flex_none().pl_3().child(Checkbox::new("tick-all").checked(every).accessibility_label("All").on_click(
+                cx.listener(move |this, on: &bool, _, cx| {
+                    this.ticked = if *on { all.iter().copied().collect() } else { Default::default() };
+                    cx.notify();
+                }),
+            )))
             .children(COLUMNS.iter().enumerate().map(|(i, c)| sized(i).child(c.0)));
-        let count = rows.len();
         let shown = rows.clone();
         let me = cx.entity();
         let selected = self.node;
@@ -87,6 +100,7 @@ impl Shell {
                     let (track, node, me) = (r.track, r.node, me.clone());
                     div()
                         .id(("row", i))
+                        .test_support()
                         .h(px(46.))
                         .w_full()
                         .flex()
@@ -98,6 +112,23 @@ impl Shell {
                         .when(i % 2 == 1, |d| d.bg(rgb(0xF6F6F6)))
                         .when(!r.active, |d| d.text_color(cx.theme().muted_foreground))
                         .when(selected == Some(node), |d| d.bg(rgb(look::TEAL_PALE)))
+                        .child(div().w(px(34.)).flex_none().pl_3().when(r.active && things.contains(&r.kind), |d| {
+                            let me = me.clone();
+                            d.child(Checkbox::new(("tick", i)).checked(marks.contains(&node)).accessibility_label(r.code.clone()).on_click(
+                                move |on: &bool, _, cx| {
+                                    cx.stop_propagation();
+                                    let on = *on;
+                                    me.update(cx, |this, cx| {
+                                        if on {
+                                            this.ticked.insert(node);
+                                        } else {
+                                            this.ticked.remove(&node);
+                                        }
+                                        cx.notify();
+                                    })
+                                },
+                            ))
+                        }))
                         .children(cells.into_iter().enumerate().map(|(i, text)| {
                             let w = COLUMNS[i].1;
                             let d = div().px_2().min_w_0().line_clamp(2).text_ellipsis();
@@ -124,6 +155,14 @@ impl Shell {
                             .gap_3()
                             .child(div().flex_1().text_xl().font_semibold().child("Fixed & samples"))
                             .child(div().w(px(260.)).child(Input::new(&self.find_sample).id("find-sample").cleanable(true)))
+                            .child(
+                                Button::new("labels")
+                                    .small()
+                                    .outline()
+                                    .label(if ticked.is_empty() { "Labels".into() } else { format!("Labels ({})", ticked.len()) })
+                                    .disabled(ticked.is_empty())
+                                    .on_click(cx.listener(move |this, _, window, cx| this.labels(&ticked, window, cx))),
+                            )
                             .child(Button::new("export-csv").small().outline().label("Export these as CSV").on_click(cx.listener(
                                 |this, _, window, cx| match report::csv(&this.sample_rows(cx)) {
                                     Ok(text) => this.export("samples", &text, window, cx),

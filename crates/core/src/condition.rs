@@ -250,6 +250,12 @@ pub fn render_fields(fields: &[Field], rec: &Record, lib: &Library) -> String {
     if fields.is_empty() { String::new() } else { c.render(rec, lib, true) }
 }
 
+/// Each filled-in field's name and text.
+pub fn each_field(fields: &[Field], rec: &Record, lib: &Library) -> Vec<(String, String)> {
+    let all = fields.iter().map(|f| (f.label().to_string(), f.text(rec, lib, true, 0)));
+    all.filter(|(_, v)| !v.is_empty()).collect()
+}
+
 pub fn text<'a>(rec: &'a Record, key: &str) -> &'a str {
     rec.get(key).and_then(Value::as_str).map(str::trim).unwrap_or("")
 }

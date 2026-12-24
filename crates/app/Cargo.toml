@@ -7,11 +7,13 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+labdomain = { path = "../../vendor/labdomain" }
 labtrack-core = { path = "../core" }
 gpui-kit = "1.1"
 chrono = "0.4"
 serde_json = "1"
 jiff = "1"
+qrcodegen = "1.8"
 uuid = "1"
 
 [dev-dependencies]

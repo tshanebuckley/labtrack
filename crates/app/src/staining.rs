@@ -47,6 +47,13 @@ impl Shell {
             true,
         ));
         let none = ticked.is_empty();
+        let to_label = ticked.clone();
+        let label = Button::new("labels")
+            .outline()
+            .small()
+            .label(if none { "Labels".into() } else { format!("Labels ({})", ticked.len()) })
+            .disabled(none)
+            .on_click(cx.listener(move |this, _, window, cx| this.labels(&to_label, window, cx)));
         let act = match self.stained {
             false => {
                 let label = if none { "Stain…".into() } else { format!("Stain {}…", ticked.len()) };
@@ -95,7 +102,15 @@ impl Shell {
                     .gap_3()
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .child(div().flex().items_center().gap_3().child(div().flex_1().text_xl().font_semibold().child("Staining")).child(act))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(div().flex_1().text_xl().font_semibold().child("Staining"))
+                            .child(label)
+                            .child(act),
+                    )
                     .child(div().flex().items_center().gap_4().child(tabs).when(!cards.is_empty(), |d| {
                         d.child(Checkbox::new("tick-all").label("All").checked(everything).on_click(cx.listener(
                             move |this, on: &bool, _, cx| {

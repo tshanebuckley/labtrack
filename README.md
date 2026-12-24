@@ -56,6 +56,19 @@ or `~/.local/share` (Linux); Settings shows it. Next to it: `library/` (the lab'
 Keep it on the computer's own disk: a database on a shared drive can be damaged. To back it up, close labtrack and copy the file, or
 use Settings > Export all graphs.
 
+## Labels with LabelForge
+
+1. On **Staining** or **Fixed & samples**, tick what needs a label and press **Labels**. Slides and coverslips go together, as do
+   tubes and blocks. For one sample, use **Label** in the panel on the right.
+2. In LabelForge, tap **Scan** and point the camera at the code. Its Print tab opens with one label for each, laid out by its
+   template. When there are several codes, **Next** shows the next one.
+
+![The code for two stained slides](docs/images/labels.png)
+
+The code holds everything about each sample, so nothing goes over a network, and anyone who sees it can read it. For stains to be
+on the label, record the staining first. This needs a LabelForge that reads these codes (the change that comes with labtrack 0.3).
+The format is [labdomain](https://github.com/tshanebuckley/labdomain)'s, which other programs can use too.
+
 ## With recap
 
 1. On **Staining > Stained**, tick the slides and press **Metadata for recap**.

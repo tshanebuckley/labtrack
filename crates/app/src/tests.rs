@@ -267,3 +267,22 @@ fn a_storage_unit_is_added_where_it_is_needed(cx: &mut TestAppContext) {
         assert_eq!(node.location, "FRZ-7 (-80 °C), box Vials 1");
     });
 }
+
+#[gpui_kit::test]
+fn labels_are_shown_as_codes(cx: &mut TestAppContext) {
+    let mut b = Bench::open(cx, true);
+    b.click("nav-samples");
+    b.click("kind-rna_lysate");
+    b.click("tick-all");
+    assert_eq!(b.read(|s| s.ticked.len()), 6);
+    b.ask("labels");
+    b.run(|w, _| {
+        let code = w.within("dialog").find("qr").bounds();
+        assert!(code.size.width > px(300.) && code.bottom() < w.viewport_size().height);
+    });
+    b.press("ok");
+    b.wait(false);
+    // A label of its own, from the panel.
+    b.click(("row", 0usize));
+    b.ask("do-label");
+}

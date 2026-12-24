@@ -190,14 +190,11 @@ fn groups(job: &Job, samples: &[String], known: &BTreeMap<&str, &Input>, out: &m
     let mut out_map = BTreeMap::new();
     for s in samples {
         let input = known[s.as_str()];
-        let parts: Vec<String> = ids
-            .iter()
-            // Never under it at all is itself what tells this one from the others.
-            .map(|id| match input.condition(id) {
-                "" => format!("No {}", name_of(id)),
-                text => text.to_string(),
-            })
-            .collect();
+        let mut parts: Vec<String> = ids.iter().map(|id| input.condition(id)).filter(|t| !t.is_empty()).map(String::from).collect();
+        if parts.is_empty() {
+            // Under none of what tells the others apart: that absence is itself the group.
+            parts = ids.iter().map(|id| format!("No {}", name_of(id))).collect();
+        }
         let name = if parts.is_empty() { input.study.clone() } else { parts.join(" · ") };
         out_map.insert(s.clone(), if name.is_empty() { input.code.clone() } else { name });
     }

@@ -17,7 +17,7 @@ frozen vials. A desktop app in Rust, with [GPUI](https://gpui.rs).
 | **Plates** | 6, 12, 24 and 48-well plates. Each well has its own conditions, coverslip, and samples taken. |
 | **Fixed & samples** | The fixed organoid inventory (age, collection date, date fixed, conditions), filled in by itself, with every other sample and where it is: storage unit, temperature, box. CSV export. |
 | **Staining** | The staining worksheet, planned and done: slides (any of L, M, R) and coverslips, one sheet for all that are stained alike. Metadata for [recap](https://github.com/tshanebuckley/recap). |
-| **Analyses** | qPCR and BCA plates: the readings as the instrument wrote them, what each cell is, and the charts and tables that come of it. |
+| **Analyses** | qPCR, BCA and plaque assay plates: the readings as the instrument wrote them, what each cell is, and the charts, figures and tables that come of it. |
 
 | | |
 | --- | --- |
@@ -52,9 +52,30 @@ curve, copies and the efficiency. The control condition is found by name (Mock, 
 curve and multiplies by its dilution. A lysate read at several dilutions is charted at each, so that they can be seen to agree.
 Give a target amount and it says how much of each lysate, and how much buffer, to load.
 
-Each chart has a bar for each condition with its error bar, and a point for every biological replicate. They lie on their side so
-that a condition's name reads straight off the y axis. Every condition is in one graph to begin with; the chips above the charts
-move one into a graph of its own, put it back with others, or hide it. A fold change is drawn in powers of ten, or straight.
+**Plaque assays** turn plaques into PFU/mL. Each well holds a known volume of a known dilution, so its count says
+`PFU/mL = plaques ÷ (volume in mL × dilution)`. Wells of the same supernatant and dilution are averaged; where more
+than one dilution is countable their titres are averaged in powers of ten, because a titre is a ratio. Three wells
+of each dilution and 250 µL a well is the usual, and both are settings, as is what counts as countable and whether
+they are PFU or FFU. Write *TNTC* in a well that ran together and it is read as what it means.
+
+### The figures
+
+Each chart has a bar for each condition with its error bar and a point for every biological replicate. Every
+condition is in one graph to begin with; the chips above the charts move one into a graph of its own, put it back
+with others, or hide it. A fold change is drawn in powers of ten, or straight.
+
+What is on the screen is the figure: the chart is an SVG, and *SVG*, *TIFF* and *PNG* under it write that very
+drawing to `figures/` beside the data. Send a journal the SVG, which stays sharp and can be opened in Illustrator;
+the TIFF is drawn at 300 dpi and carries that in the file. The figure is sized to what is in it, or held to 85,
+120 or 180 mm — one column of a journal, or two. The colours are [Okabe–Ito](https://jfly.uni-koeln.de/color/),
+which stay apart in greyscale and for the common colour blindnesses.
+
+### Making a dilution
+
+Under a BCA's standard curve is a slider along the concentration axis, and a box to type into; both are held to
+the curve's own range. Choose a concentration and labtrack says, for each lysate, how much of it and how much
+buffer make that concentration in the loading volume. A lysate already weaker than what is asked for says so
+rather than giving a volume.
 
 *Work it out* only works it out. *Record it* writes an entry holding the file as it was imported, what each cell was said to be,
 the settings, and the answer — so the same numbers can be read again years later, whatever the analysis does by then. Running it

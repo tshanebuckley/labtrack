@@ -182,6 +182,29 @@ pub fn fill(store: &mut Store, lib: &Library) -> Result<()> {
     let first = Run { kind: "qpcr".into(), name: "ICP27 in both models".into(), fields: genes("ICP27, GAPDH"), inputs: inputs.clone() };
     make::run(store, lib, on(1, "SB", ""), first)?;
 
+    // Supernatant off the infected wells, to titre by plaque assay. The mock has no virus to titre.
+    for wells in ["D4", "D6"] {
+        let supernatant = Take {
+            sample: "supernatant".into(),
+            from: crate::wells::list(wells, 4, 6)?.iter().map(|w| Target::well(v[0], w)).collect(),
+            copies: 1,
+            fields: rec(json!({"volume": "500", "volume_unit": "µL", "cleared": "Spun 10 min 1000 g"})),
+            place: put("FRZ-1", "Virus 1", ""),
+            ..Default::default()
+        };
+        take(store, lib, c, on(3, "LD", "Off the well before lysis"), supernatant)?;
+    }
+    let supernatants: Vec<(uuid::Uuid, uuid::Uuid)> = match store.track(c) {
+        Some(t) => t.nodes.iter().filter(|n| n.kind == "supernatant").map(|n| (c, n.id)).collect(),
+        None => vec![],
+    };
+    if !supernatants.is_empty() {
+        let fields = rec(json!({"cells": "Rabbit skin", "plate": "24 wells", "inoculum": "250",
+            "overlay": "0.5% methylcellulose", "days": "3", "stain": "Crystal violet"}));
+        let plaque = Run { kind: "plaque".into(), name: "Titre after acyclovir".into(), fields, inputs: supernatants };
+        make::run(store, lib, on(1, "SB", ""), plaque)?;
+    }
+
     // A BCA plate, with the protein lysates of this study on it.
     let proteins: Vec<(uuid::Uuid, uuid::Uuid)> = match store.track(c) {
         Some(t) => t.nodes.iter().filter(|n| n.kind == "protein_lysate").map(|n| (c, n.id)).collect(),
@@ -272,6 +295,27 @@ fn analyse(store: &mut Store) -> Result<()> {
         }
         let settings =
             [("method".into(), "relative".into()), ("reference_genes".into(), "GAPDH".into()), ("max_spread".into(), "0.5".into())].into();
+        analysis::record(store, track, entry(1), plugin, node, Marked { sheet, marks, settings })?;
+    }
+
+    // ---- the plaque assay: three wells of each dilution of each supernatant
+    if let (Some(plugin), Some((track, node))) = (plugins.get("plaque"), run_of(store, "plaque_run")) {
+        let mut sheet = crate::sheet::text(include_bytes!("../../../examples/plaque-counts.csv"), "csv")?;
+        sheet.name = "plaque-counts.csv".into();
+        let mut marks = vec![];
+        let mut counted: BTreeMap<String, usize> = BTreeMap::new();
+        for (row, line) in sheet.rows.iter().enumerate() {
+            let (sample, dilution) = (line.get(1).cloned().unwrap_or_default(), line.get(2).cloned().unwrap_or_default());
+            if !sample.starts_with("SN-") || dilution.parse::<f64>().is_err() {
+                continue;
+            }
+            let n = counted.entry(format!("{sample}/{dilution}")).or_default();
+            *n += 1;
+            let values = [("sample".into(), sample), ("dilution".into(), dilution), ("replicate".into(), n.to_string())].into();
+            marks.push(Mark { row, col: 3, role: "count".into(), values });
+        }
+        let settings =
+            [("volume".into(), "250".into()), ("countable_low".into(), "5".into()), ("countable_high".into(), "150".into())].into();
         analysis::record(store, track, entry(1), plugin, node, Marked { sheet, marks, settings })?;
     }
 

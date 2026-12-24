@@ -16,13 +16,14 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
     input::{Input, InputState},
     scroll::ScrollableElement,
+    slider::{Slider, SliderEvent, SliderState, SliderValue},
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use labtrack_core::analysis;
 use labtrack_core::event::Class;
 use labtrack_core::make::Entry;
-use labtrack_core::plugin::{Field, FieldKind, Mark, Outcome, Plugin, Plugins, Role};
+use labtrack_core::plugin::{Chart, Field, FieldKind, Mark, Outcome, Plugin, Plugins, Role};
 use labtrack_core::sheet::Sheet;
 use labtrack_core::state::{Node, Track};
 use std::collections::{BTreeMap, BTreeSet};
@@ -59,6 +60,14 @@ pub struct Work {
     pub settings_open: bool,
     /// A chart the analysis draws in powers of ten, drawn straight instead.
     pub linear: bool,
+    /// How wide a figure is made, in millimetres; none to suit what is in it.
+    pub width_mm: Option<f64>,
+    /// Where the last figure was saved.
+    pub saved: Option<String>,
+    /// The concentration asked for under a standard curve, and the two ways of asking for it.
+    pub want: Option<f64>,
+    pub slider: Option<Entity<SliderState>>,
+    pub want_box: Entity<InputState>,
 }
 
 impl Work {
@@ -83,6 +92,11 @@ impl Work {
             panels: BTreeMap::new(),
             settings_open: false,
             linear: false,
+            width_mm: None,
+            saved: None,
+            want: None,
+            slider: None,
+            want_box: text_input("", "e.g. 500", window, cx),
         }
     }
 
@@ -447,9 +461,13 @@ impl Shell {
                 d.child(div().max_w(px(860.)).child(faint(cx).text_size(px(12.)).child(SharedString::from(p.description.clone()))))
             });
         let body = match (self.work.sheet().is_some().then_some(()), plugin) {
-            (Some(_), Some(p)) => {
-                div().flex().flex_col().gap_3().child(self.table(cx)).child(self.annotate(&p, &inputs, window, cx)).child(self.results(cx))
-            }
+            (Some(_), Some(p)) => div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(self.table(cx))
+                .child(self.annotate(&p, &inputs, window, cx))
+                .child(self.results(window, cx)),
             _ => div().child(faint(cx).child("Load the file the instrument wrote. Every row and column of it is shown, as it came.")),
         };
         div()
@@ -717,7 +735,7 @@ impl Shell {
     }
 
     /// What came of it: the figures, the charts, and the tables behind them.
-    fn results(&mut self, cx: &mut Context<Self>) -> Div {
+    fn results(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let Some(out) = self.work.outcome.clone() else { return div() };
         let figures = out.figures.iter().map(|f| {
             div()
@@ -771,12 +789,13 @@ impl Shell {
                     .child(SharedString::from(p.clone()))
             }))
             .children(out.notes.iter().map(|n| faint(cx).text_size(px(12.)).child(SharedString::from(n.clone()))))
-            .child(self.charts(&out, cx))
+            .child(self.charts(&out, window, cx))
             .when(!out.tables.is_empty(), |d| d.child(div().flex().flex_col().gap_3().children(tables)))
     }
 
     /// The charts, with the conditions' own controls: one graph, a graph each, or some together.
-    fn charts(&mut self, out: &Outcome, cx: &mut Context<Self>) -> Div {
+    /// The charts, with the conditions' own controls: one graph, a graph each, or some together.
+    fn charts(&mut self, out: &Outcome, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let groups: Vec<String> = {
             let mut seen: Vec<String> = vec![];
             for c in &out.charts {
@@ -816,7 +835,6 @@ impl Shell {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let now = this.work.panels.get(&to_panel).copied().unwrap_or(0);
                                 let most = this.work.panels.values().filter(|p| **p != HIDDEN).copied().max().unwrap_or(0);
-                                // Round the graphs it can go in, one more than there are now.
                                 let next = if now == HIDDEN { 0 } else { (now + 1) % (most + 2) };
                                 this.work.panels.insert(to_panel.clone(), next);
                                 cx.notify();
@@ -841,19 +859,60 @@ impl Shell {
             p.dedup();
             if p.is_empty() { vec![0] } else { p }
         };
-        let wide = shown.len() == 1;
+        // ---- a figure for each chart: the panels of it that are shown, side by side
         let into = self.work.panels.clone();
-        let mut panels: Vec<Div> = vec![];
+        let width = self.work.width_mm;
+        let mut figures: Vec<(String, labtrack_core::figure::Drawn)> = vec![];
         for c in out.charts.iter().filter(|c| c.curve.is_none()) {
+            let mut panels: Vec<(String, Vec<&labtrack_core::plugin::Bar>)> = vec![];
             for p in &shown {
                 let bars: Vec<&labtrack_core::plugin::Bar> =
                     c.bars.iter().filter(|b| into.get(&b.group).copied().unwrap_or(0) == *p).collect();
-                if !bars.is_empty() {
-                    panels.push(chart::panel(c, bars, wide, c.log && !self.work.linear, cx));
+                if bars.is_empty() {
+                    continue;
                 }
+                // A graph holding one condition is named for it, in place of a label under the axis.
+                let mut mine: Vec<&str> = bars.iter().map(|b| b.group.as_str()).collect();
+                mine.dedup();
+                let name = if mine.len() == 1 && shown.len() > 1 { mine[0].to_string() } else { String::new() };
+                panels.push((name, bars));
+            }
+            if !panels.is_empty() {
+                figures.push((c.id.clone(), chart::drawn(c, panels, c.log && !self.work.linear, width)));
             }
         }
-        let curves = out.charts.iter().filter(|c| c.curve.is_some()).map(|c| chart::curve(c, cx)).collect::<Vec<_>>();
+        let drawings: Vec<Div> = figures
+            .iter()
+            .map(|(id, drawn)| {
+                let (id, svg) = (id.clone(), drawn.clone());
+                div().flex().flex_col().gap_1().child(chart::figure_image(drawn, 1.0)).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .children(["svg", "tiff", "png"].map(|kind| {
+                            let (id, svg) = (id.clone(), svg.svg.clone());
+                            Button::new(SharedString::from(format!("save-{id}-{kind}")))
+                                .xsmall()
+                                .ghost()
+                                .label(kind.to_uppercase())
+                                .tooltip(match kind {
+                                    "svg" => "Save the figure as SVG: the one to send a journal",
+                                    "tiff" => "Save the figure as TIFF at 300 dpi",
+                                    _ => "Save the figure as PNG at 300 dpi",
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| this.save_figure(&id, &svg, kind, cx)))
+                        }))
+                        .child(
+                            faint(cx)
+                                .text_size(px(10.))
+                                .child(SharedString::from(format!("{:.0} × {:.0} mm", drawn.width_mm, drawn.height_mm))),
+                        ),
+                )
+            })
+            .collect();
+        let curves: Vec<Div> = out.charts.iter().filter(|c| c.curve.is_some()).map(|c| self.curve_with_slider(c, window, cx)).collect();
+        let widths = [("Fit", None), ("85 mm", Some(85.0)), ("120 mm", Some(120.0)), ("180 mm", Some(180.0))];
         div()
             .flex()
             .flex_col()
@@ -895,6 +954,157 @@ impl Shell {
                         }))),
                 )
             })
-            .child(div().flex().flex_wrap().gap_3().children(panels).children(curves))
+            .when(!figures.is_empty(), |d| {
+                d.child(div().flex().items_center().gap_2().child(faint(cx).text_size(px(11.)).child("Figure width")).children(widths.map(
+                    |(name, mm)| {
+                        Button::new(SharedString::from(format!("width-{name}")))
+                            .xsmall()
+                            .label(name)
+                            .selected(self.work.width_mm == mm)
+                            .tooltip("85 mm is one column of a journal, 180 mm is two")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.work.width_mm = mm;
+                                cx.notify();
+                            }))
+                    },
+                )))
+            })
+            .when_some(self.work.saved.clone(), |d, where_| d.child(faint(cx).text_size(px(11.)).child(SharedString::from(where_))))
+            .child(div().flex().flex_col().gap_3().children(drawings).children(curves))
+    }
+
+    /// The standard curve, with a slider along its concentration axis: pick a concentration and it says how much
+    /// of each lysate, and how much buffer, makes it.
+    fn curve_with_slider(&mut self, chart: &Chart, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let Some(c) = &chart.curve else { return div() };
+        let (lo, hi) = {
+            let xs: Vec<f64> = c.points.iter().chain(c.unknowns.iter()).chain(c.fit.iter()).map(|d| d.x).collect();
+            (xs.iter().cloned().fold(f64::MAX, f64::min).max(0.0), xs.iter().cloned().fold(f64::MIN, f64::max))
+        };
+        if self.work.slider.is_none() {
+            let start = self.work.want.unwrap_or((lo + hi) / 2.0).clamp(lo, hi);
+            let step = ((hi - lo) / 200.0).max(0.1);
+            let state = cx.new(|_| {
+                SliderState::new().min(lo as f32).max(hi as f32).step(step as f32).default_value(SliderValue::Single(start as f32))
+            });
+            let watch = cx.subscribe(&state, |this, _, event: &SliderEvent, cx| {
+                let (SliderEvent::Change(v) | SliderEvent::Release(v)) = event;
+                this.work.want = Some(v.start() as f64);
+                cx.notify();
+            });
+            self.keep(watch);
+            // Typed in instead, the number is held to the curve's own range.
+            let (low, high) = (lo, hi);
+            let box_watch = cx.observe(&self.work.want_box, move |this, state, cx| {
+                let typed = state.read(cx).value().to_string();
+                if let Ok(v) = typed.trim().parse::<f64>() {
+                    let held = v.clamp(low, high);
+                    if this.work.want != Some(held) {
+                        this.work.want = Some(held);
+                        cx.notify();
+                    }
+                }
+            });
+            self.keep(box_watch);
+            self.work.want = Some(start);
+            self.work.want_box.update(cx, |s, cx| s.set_value(format!("{start:.1}"), window, cx));
+            self.work.slider = Some(state);
+        }
+        let want = self.work.want.unwrap_or((lo + hi) / 2.0).clamp(lo, hi);
+        let unit = self.work.settings.get("unit").cloned().unwrap_or_else(|| "µg/mL".into());
+        let volume: f64 = self.work.settings.get("target_volume").and_then(|v| v.parse().ok()).unwrap_or(30.0);
+        // What each lysate came to, from the analysis's own table, so that nothing is worked out twice.
+        let lysates: Vec<(String, f64)> = self
+            .work
+            .outcome
+            .as_ref()
+            .and_then(|o| o.tables.iter().find(|t| t.id == "lysates"))
+            .map(|t| {
+                let at = |name: &str| t.columns.iter().position(|c| c.starts_with(name));
+                match (at("Lysate"), at("Concentration")) {
+                    (Some(code), Some(conc)) => {
+                        t.rows.iter().filter_map(|r| Some((r.get(code)?.clone(), r.get(conc)?.parse::<f64>().ok()?))).collect()
+                    }
+                    _ => vec![],
+                }
+            })
+            .unwrap_or_default();
+        // One row per lysate: C1V1 = C2V2, and what is left is buffer.
+        let mut seen: Vec<String> = vec![];
+        let rows: Vec<Div> = lysates
+            .into_iter()
+            .filter(|(code, _)| {
+                seen.iter().all(|s| s != code) && {
+                    seen.push(code.clone());
+                    true
+                }
+            })
+            .map(|(code, have)| {
+                let says = match analysis::to_make(have, want, volume) {
+                    Some((take, buffer)) => format!("{take:.1} µL + {buffer:.1} µL buffer"),
+                    None => format!("not enough: it is under {want:.0} {unit} itself"),
+                };
+                div()
+                    .flex()
+                    .gap_2()
+                    .text_size(px(11.))
+                    .child(div().w(px(80.)).flex_none().child(SharedString::from(code)))
+                    .child(
+                        div()
+                            .w(px(110.))
+                            .flex_none()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(SharedString::from(format!("{have:.0} {unit}"))),
+                    )
+                    .child(div().child(SharedString::from(says)))
+            })
+            .collect();
+        let slider = self.work.slider.clone();
+        div().flex().flex_col().gap_2().child(chart::curve(chart, Some(want), cx)).child(
+            div()
+                .p_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(cx.theme().border)
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().font_weight(FontWeight::MEDIUM).text_size(px(12.)).child("To make a concentration"))
+                        .child(div().w(px(90.)).flex_none().child(Input::new(&self.work.want_box).id("want-box")))
+                        .child(
+                            faint(cx).text_size(px(11.)).child(SharedString::from(format!(
+                                "{unit} · {lo:.0} to {hi:.0}, the curve's own range · in {volume:.0} µL"
+                            ))),
+                        ),
+                )
+                .when_some(slider, |d, state| d.child(div().w(px(420.)).child(Slider::new(&state).horizontal())))
+                .children(rows),
+        )
+    }
+
+    /// Write a figure next to the data, and say where it went.
+    fn save_figure(&mut self, id: &str, svg: &str, kind: &str, cx: &mut Context<Self>) {
+        let code = self
+            .work
+            .run
+            .and_then(|(t, n)| self.store.track(t).and_then(|t| t.node(n)).map(|n| n.code.clone()))
+            .unwrap_or_else(|| "figure".into());
+        let folder = self.folder.join("figures");
+        let name = format!("{code} {id}.{kind}");
+        let dpi = 300.0;
+        let written = std::fs::create_dir_all(&folder)
+            .map_err(labtrack_core::Error::from)
+            .and_then(|()| labtrack_core::figure::bytes_for(&name, svg, dpi))
+            .and_then(|bytes| std::fs::write(folder.join(&name), bytes).map_err(labtrack_core::Error::from));
+        self.work.saved = Some(match written {
+            Ok(()) => format!("Saved {name} in {}", folder.display()),
+            Err(e) => format!("It couldn't be saved: {e}"),
+        });
+        cx.notify();
     }
 }

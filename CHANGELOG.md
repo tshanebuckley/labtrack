@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.7.0
+
+- **Figures for a paper.** A bar chart is now drawn as SVG, and what is on the screen is the very file that is
+  saved: *SVG*, *TIFF* or *PNG* under each chart. The SVG is the one to send a journal; the TIFF is drawn at
+  300 dpi and says so in the file. Figures go to `figures/` beside the data.
+- **The bars stand up.** Conditions run along the x axis and the value up the y axis, with the figure sized to
+  what is in it or held to 85, 120 or 180 mm — one journal column or two. Long condition names wrap, or lie at an
+  angle where there is no room. The colours are Okabe–Ito, which hold apart in greyscale and for colour-blind
+  readers. A graph holding one condition is headed with its name instead of repeating it under the axis.
+- **BCA: how much to take.** Under the standard curve there is a slider along the concentration axis, with a box
+  to type into, both held to the curve's own range. Choose a concentration and labtrack says, for each lysate,
+  how much of it and how much buffer make that concentration in the loading volume.
+- **Plaque assays.** A plaque assay plate is a run of its own, with supernatants of any study on it. Wells of the
+  same supernatant and dilution are averaged and turned into PFU/mL; where more than one dilution is countable
+  their titres are averaged in powers of ten, because a titre is a ratio. Three wells of each dilution and 250 µL
+  a well is the usual and both are settings, as is what counts as countable (5 to 150 plaques) and whether they
+  are PFU or FFU. *TNTC* in a well is read as what it means. A well that had no virus and has plaques is said so.
+- **Supernatant** is a sample like any other: taken off a well or dish, stored, and carrying its conditions with
+  it. Graph templates `culture@3` and `organoid@3` add it; older graphs keep the version they started with.
+- A condition that one sample was never under now tells it apart from the others ("No treatment"), rather than
+  falling back to the study's name.
+
 ## 0.6.0
 
 - **Analyses.** A new screen. Pick a run, load the file the instrument wrote (`.xlsx`, `.xls`, `.ods`, `.csv`, `.tsv`, `.txt`), and the whole

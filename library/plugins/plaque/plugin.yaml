@@ -1,0 +1,69 @@
+# Plaque assay: plaques counted in a dilution series, turned into infectious units per millilitre.
+# Built from plugins/plaque (see plugins/build.sh).
+id: plaque
+version: 1
+name: Plaque assay
+description: >-
+  Each well holds a known volume of a known dilution, so its plaques give PFU/mL. Wells of the same supernatant
+  and dilution are replicates and are averaged; where more than one dilution is countable, their titres are
+  averaged in powers of ten. Three wells of each dilution and 250 µL a well is the usual, and both are settings.
+for: [plaque_run]
+measures: Plaques
+roles:
+  - id: count
+    name: Plaques
+    description: One well of one supernatant at one dilution. Write TNTC where they ran together.
+    color: 0
+    fields:
+      - key: sample
+        label: Supernatant
+        kind: input
+        required: true
+        help: Which supernatant was put on this well. It carries its conditions with it.
+      - key: dilution
+        label: Dilution
+        kind: text
+        required: true
+        help: 4 for the minus four. 1e-4, 10^-4 and 1:10000 are taken too.
+      - key: replicate
+        label: Replicate
+        kind: number
+        sequence: true
+        help: Marking several wells at once numbers them 1, 2, 3.
+  - id: uninfected
+    name: Uninfected
+    description: A well that had no virus. labtrack says so if it has plaques.
+    color: 2
+    fields: []
+settings:
+  - key: volume
+    label: On each well
+    kind: number
+    default: "250"
+    unit: µL
+    help: How much was put on a well. The titre is per millilitre, so this is what turns one into the other.
+  - key: countable_low
+    label: Count a well from
+    kind: number
+    default: "5"
+    unit: plaques
+    help: Below this, the count is mostly chance, so the dilution is left out.
+  - key: countable_high
+    label: Count a well up to
+    kind: number
+    default: "150"
+    unit: plaques
+    help: Above this, plaques run together and are undercounted, so the dilution is left out.
+  - key: unit
+    label: What is counted
+    kind: choice
+    default: PFU
+    options:
+      - { value: PFU, name: Plaque-forming units }
+      - { value: FFU, name: Focus-forming units }
+  - key: group_by
+    label: Group by
+    kind: text
+    help: >-
+      Which conditions name the groups (their ids, separated by commas). Left empty, labtrack uses those that
+      differ between the supernatants on this plate.

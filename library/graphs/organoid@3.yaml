@@ -1,0 +1,10 @@
+# 3: supernatant can be taken off a dish, to titre by plaque assay (a graph of its own).
+id: organoid
+version: 3
+name: Organoids
+counted: true
+age: true
+about: [organoid_type, cell_line]
+vessel: dish_10cm
+steps: [fixed_organoids@1, oct_block@1, slide@1, coverslip@1, protein_lysate@1, rna_lysate@1, imaging@1, cdna@1, supernatant@1]
+order: 0

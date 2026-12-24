@@ -13,8 +13,8 @@ macro_rules! built_in {
 const BUILT_IN: &[(&str, &str, &str)] = built_in! {
     "conditions" "json": "medium", "virus_infection", "treatment", "agent", "cell_line", "cell_type", "organoid_type", "panel", "section", "antibody_stain";
     "vessels" "yaml": "dish_10cm", "dish_6cm", "dish_35mm", "plate_6", "plate_12", "plate_24", "plate_48", "flask_t25", "flask_t75", "flask_t175";
-    "samples" "yaml": "fixed_organoids", "oct_block", "slide", "coverslip", "protein_lysate", "rna_lysate", "imaging", "frozen_vial", "cdna", "qpcr_run", "bca_run";
-    "graphs" "yaml": "organoid@1", "organoid@2", "culture@1", "culture@2", "qpcr@1", "bca@1";
+    "samples" "yaml": "fixed_organoids", "oct_block", "slide", "coverslip", "protein_lysate", "rna_lysate", "imaging", "frozen_vial", "cdna", "qpcr_run", "bca_run", "supernatant", "plaque_run";
+    "graphs" "yaml": "organoid@1", "organoid@2", "organoid@3", "culture@1", "culture@2", "culture@3", "qpcr@1", "bca@1", "plaque@1";
 };
 /// "tracks" is what "graphs" was called before 0.4.
 const FOLDERS: [&str; 6] = ["conditions", "vessels", "samples", "graphs", "tracks", "storage"];
@@ -603,17 +603,17 @@ mod tests {
         Library::prepare(tmp.path()).unwrap();
         let steps = |lib: &Library, v| lib.template("culture", v).unwrap().samples().map(|s| s.id.clone()).collect::<Vec<_>>();
         let lib = Library::load(tmp.path());
-        assert_eq!((lib.versions("culture"), lib.track("culture").unwrap().version), (vec![1, 2], 2));
+        assert_eq!((lib.versions("culture"), lib.track("culture").unwrap().version), (vec![1, 2, 3], 3));
         assert!(!steps(&lib, 1).contains(&"cdna".into()) && steps(&lib, 2).contains(&"cdna".into()));
         // The lab's own: a new version with a step written out in it, and a changed step under its old number.
         std::fs::write(
-            tmp.path().join("graphs/culture@3.yaml"),
-            "id: culture\nversion: 3\nname: Cell culture\nabout: [cell_line]\nsteps:\n  - rna_lysate@1\n  - id: dna\n    name: DNA\n    prefix: DN\n    from: [vessel]\n    fields: [{key: kit, label: Kit}]\n",
+            tmp.path().join("graphs/culture@4.yaml"),
+            "id: culture\nversion: 4\nname: Cell culture\nabout: [cell_line]\nsteps:\n  - rna_lysate@1\n  - id: dna\n    name: DNA\n    prefix: DN\n    from: [vessel]\n    fields: [{key: kit, label: Kit}]\n",
         )
         .unwrap();
         let mut new = Library::load(tmp.path());
         assert_eq!(new.problems, Vec::<String>::new());
-        assert_eq!(steps(&new, 3), ["rna_lysate", "dna"]);
+        assert_eq!(steps(&new, 4), ["rna_lysate", "dna"]);
         let kept = serde_json::to_string(lib.template("culture", 1).unwrap()).unwrap();
         let mut kept: TrackKind = serde_json::from_str(&kept).unwrap();
         new.adopt(vec![kept.clone()]);

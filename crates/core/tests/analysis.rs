@@ -239,11 +239,120 @@ fn an_analysis_that_isnt_one_is_refused() {
     std::fs::write(dir.join("analysis.wasm"), b"not a module").unwrap();
     let plugins = Plugins::load(tmp.path());
     assert!(plugins.problems[0].contains("isn't a WebAssembly module"), "{:?}", plugins.problems);
-    assert_eq!(plugins.all.len(), 2, "the built-in ones are still there");
+    assert_eq!(plugins.all.len(), 3, "the built-in ones are still there");
     // A module that does nothing a plugin should.
     std::fs::write(dir.join("analysis.wasm"), b"\0asm\x01\0\0\0").unwrap();
     let plugins = Plugins::load(tmp.path());
     let mine = plugins.get("mine").unwrap();
     let said = plugin::run(mine, &Job::default()).unwrap_err().to_string();
     assert!(said.contains("damaged or made for a newer labtrack"), "{said}");
+}
+
+/// The plaque assay, with numbers that can be checked by hand: 250 µL a well, so a well at 1:10,000 with 100
+/// plaques is 100 ÷ (0.25 mL × 10⁻⁴) = 4 × 10⁶ PFU/mL.
+#[test]
+fn plaques_become_a_titre_per_millilitre() {
+    let plugins = plugins();
+    let plaque = plugins.get("plaque").unwrap();
+    let (mut values, mut marks) = (vec![vec!["Well".into(), "Supernatant".into(), "Dilution".into(), "Plaques".into()]], vec![]);
+    let mut inputs = vec![];
+    // Two supernatants of the same titre but counted at different dilutions, and one that is too dilute to read.
+    for (i, (code, counts)) in [
+        ("SN-0001", [("3", "TNTC"), ("4", "100"), ("5", "10")]),
+        ("SN-0002", [("3", "100"), ("4", "10"), ("5", "1")]),
+        ("SN-0003", [("3", "1"), ("4", "0"), ("5", "0")]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        inputs.push(Input {
+            id: code.into(),
+            code: code.into(),
+            conditions: vec![plugin::Was { id: "virus".into(), name: "Virus".into(), text: format!("Strain {i}") }],
+            ..Default::default()
+        });
+        for (dilution, count) in counts {
+            for replicate in 1..=3 {
+                let row = values.len();
+                values.push(vec![format!("W{row}"), code.into(), dilution.into(), count.into()]);
+                marks.push(mark(row, 3, "count", &[("sample", code), ("dilution", dilution), ("replicate", &replicate.to_string())]));
+            }
+        }
+    }
+    let job = Job { values, marks, settings: settings(&[("volume", "250")]), inputs };
+    let out = plugin::run(plaque, &job).unwrap();
+    assert_eq!(out.problems, Vec::<String>::new(), "{:?}", out.notes);
+
+    let titres = out.tables.iter().find(|t| t.id == "titres").unwrap();
+    let titre = |code: &str| -> f64 {
+        let row = titres.rows.iter().find(|r| r[0] == code).unwrap_or_else(|| panic!("{code}: {:?}", titres.rows));
+        row[3].parse::<f64>().unwrap()
+    };
+    // 100 plaques at 1:10,000 and 10 at 1:100,000 both say 4 × 10⁶, so their mean is exactly that.
+    // The table carries the log, which is what a titre is compared in.
+    near(titre("SN-0001"), 4e6f64.log10(), 0.005, "SN-0001");
+    // The same counts one dilution lower: ten times less.
+    near(titre("SN-0002"), 4e5f64.log10(), 0.005, "SN-0002");
+    // Nothing countable: no titre, and labtrack says why rather than making one up.
+    assert!(!titres.rows.iter().any(|r| r[0] == "SN-0003"));
+    assert!(out.notes.iter().any(|n| n.contains("SN-0003") && n.contains("can't be read")), "{:?}", out.notes);
+
+    // The wells that ran together are kept, and said to be too many rather than counted as a number.
+    let wells = out.tables.iter().find(|t| t.id == "wells").unwrap();
+    let used =
+        |code: &str, dilution: &str| wells.rows.iter().find(|r| r[0] == code && r[1] == dilution).map(|r| r[6].clone()).unwrap_or_default();
+    assert_eq!(used("SN-0001", "1:1000"), "too many");
+    assert_eq!(used("SN-0001", "1:10000"), "counted");
+    assert_eq!(used("SN-0002", "1:100000"), "too few");
+
+    // One bar for each strain, each with its own supernatant as a point, drawn in powers of ten.
+    let chart = out.charts.iter().find(|c| c.id == "titre").unwrap();
+    assert!(chart.log);
+    assert_eq!(chart.bars.len(), 2, "the one with no titre has no bar: {:?}", chart.bars);
+    near(chart.bars[0].value, 4e6, 1e3, "the bar");
+    assert_eq!(chart.bars[0].points.len(), 1);
+}
+
+/// 250 µL is the usual, not a rule: the volume on a well is a setting, and the titre follows it.
+#[test]
+fn the_volume_on_a_well_can_be_changed() {
+    let plugins = plugins();
+    let plaque = plugins.get("plaque").unwrap();
+    let make = |volume: &str, wells: usize| {
+        let mut values = vec![vec!["Well".into(), "Plaques".into()]];
+        let mut marks = vec![];
+        for replicate in 1..=wells {
+            let row = values.len();
+            values.push(vec![format!("W{row}"), "50".into()]);
+            marks.push(mark(row, 1, "count", &[("sample", "SN-1"), ("dilution", "4"), ("replicate", &replicate.to_string())]));
+        }
+        let inputs = vec![Input { id: "SN-1".into(), code: "SN-1".into(), ..Default::default() }];
+        let job = Job { values, marks, settings: settings(&[("volume", volume)]), inputs };
+        let out = plugin::run(plaque, &job).unwrap();
+        let titres = out.tables.iter().find(|t| t.id == "titres").unwrap();
+        titres.rows[0][3].parse::<f64>().unwrap()
+    };
+    // 50 plaques from 250 µL at 1:10,000 is 2 × 10⁶/mL; from 100 µL it is two and a half times that.
+    near(make("250", 3), 2e6f64.log10(), 0.005, "250 µL");
+    near(make("100", 3), 5e6f64.log10(), 0.005, "100 µL");
+    // Three wells is the usual, but two or four work the same way.
+    near(make("250", 2), 2e6f64.log10(), 0.005, "two wells");
+    near(make("250", 4), 2e6f64.log10(), 0.005, "four wells");
+}
+
+/// What to take of a lysate to make a weaker one: C₁V₁ = C₂V₂, and nothing where it can't be done.
+#[test]
+fn a_dilution_says_what_to_take_and_what_to_add() {
+    use labtrack_core::analysis::to_make;
+    // 2000 µg/mL down to 1000 µg/mL in 30 µL is half and half.
+    assert_eq!(to_make(2000.0, 1000.0, 30.0), Some((15.0, 15.0)));
+    // A tenth as strong is a tenth of the volume, and the rest buffer.
+    assert_eq!(to_make(2000.0, 200.0, 50.0), Some((5.0, 45.0)));
+    // Already weaker than what is wanted: there is nothing to take.
+    assert_eq!(to_make(500.0, 1000.0, 30.0), None);
+    // Exactly what is wanted: all of it, no buffer.
+    assert_eq!(to_make(1000.0, 1000.0, 20.0), Some((20.0, 0.0)));
+    for bad in [(0.0, 100.0, 30.0), (100.0, 0.0, 30.0), (100.0, 50.0, 0.0), (-1.0, 50.0, 30.0)] {
+        assert_eq!(to_make(bad.0, bad.1, bad.2), None, "{bad:?}");
+    }
 }

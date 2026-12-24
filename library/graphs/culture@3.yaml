@@ -1,0 +1,9 @@
+# 3: supernatant can be taken off a well, to titre by plaque assay (a graph of its own).
+id: culture
+version: 3
+name: Cell culture
+passages: true
+about: [cell_line, cell_type]
+vessel: flask_t75
+steps: [coverslip@1, protein_lysate@1, rna_lysate@1, imaging@1, frozen_vial@1, cdna@1, supernatant@1]
+order: 1

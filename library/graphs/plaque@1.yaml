@@ -1,0 +1,7 @@
+# A plaque assay plate is a graph of its own, so that supernatants of any number of studies can go on it.
+id: plaque
+version: 1
+name: Plaque assay
+starts: plaque_run
+inputs: [supernatant]
+order: 4

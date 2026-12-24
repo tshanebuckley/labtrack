@@ -1,0 +1,10 @@
+[package]
+name = "plaque"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+labtrack-plugin-api = { path = "../../crates/plugin-api" }

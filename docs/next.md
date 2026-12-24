@@ -14,8 +14,14 @@ What was agreed on 2026-12-24, in this order. (Steps 1 to 3 are 0.4: templates a
   data and gives back values, tables and charts, which labtrack draws. It can't reach files or the network.
 - qPCR: ΔCt, ΔΔCt and fold change, or copies from a standard curve. BCA: the curve, the dilutions, and the loading volumes.
 
-## 7. Still to do
+## 7. Figures and the plaque assay — done in 0.7
 
-- **Plaque assays** on 24-well plates of rabbit skin cells: a dilution series to PFU/mL, as its own graph and its own plugin.
+- Bar charts standing up, drawn as SVG and saved as SVG, TIFF (300 dpi) or PNG, sized for a journal column.
+- A slider under the BCA curve: pick a concentration, and it says how much of each lysate and how much buffer make it.
+- Plaque assays: triplicate wells of a dilution series to PFU/mL, 250 µL a well, both configurable.
+
+## 8. Still to do
+
+- Typing counts straight into a plate grid, for a plaque assay that was counted by eye rather than kept in a spreadsheet.
 - Installing a plugin from a repository, and saying which version of it an analysis was run with when it is read back.
-- A figure to take away: the charts as an image or a PDF for a paper.
+- A figure with several charts in it (fold change beside ΔΔCt), laid out as one file.

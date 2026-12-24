@@ -130,6 +130,18 @@ pub fn conditions_of(store: &Store, run: &Node) -> Vec<String> {
     out
 }
 
+/// How much of something at `have` makes `volume` of it at `want`, and how much buffer goes with it.
+///
+/// `C₁V₁ = C₂V₂`: there is no answer when the thing is already too dilute, which is worth saying rather than
+/// giving a volume larger than the tube.
+pub fn to_make(have: f64, want: f64, volume: f64) -> Option<(f64, f64)> {
+    if !(have > 0.0 && want > 0.0 && volume > 0.0) || want > have {
+        return None;
+    }
+    let take = want * volume / have;
+    (take <= volume).then_some((take, volume - take))
+}
+
 /// The analyses that can be run on a sample, in a library.
 pub fn which<'a>(plugins: &'a plugin::Plugins, lib: &Library, node: &Node) -> Vec<&'a Plugin> {
     let _ = lib;

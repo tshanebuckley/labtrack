@@ -1,0 +1,18 @@
+id: supernatant
+version: 1
+name: Supernatant
+prefix: SN
+form: tube
+stored: true
+fields:
+  - key: volume
+    label: Volume
+    type: number
+    units: [µL, mL]
+  - key: cleared
+    label: Cleared
+    type: dropdown
+    allowCustom: true
+    options: [Spun 10 min 1000 g, Not cleared]
+description: Medium taken off a well or dish, to titre the virus in it.
+order: 7

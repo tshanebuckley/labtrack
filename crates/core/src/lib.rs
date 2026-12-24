@@ -17,6 +17,7 @@ pub mod condition;
 pub mod demo;
 pub mod error;
 pub mod event;
+pub mod figure;
 pub mod library;
 pub mod make;
 pub mod plugin;

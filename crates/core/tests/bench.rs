@@ -413,7 +413,7 @@ fn studies_are_found_by_what_was_done() {
     demo::fill(&mut s, &lib).unwrap();
     let found = |words: &[&str]| s.tracks().iter().filter(|t| report::is_about(t, words)).map(|t| t.name.as_str()).collect::<Vec<_>>();
     assert_eq!(found(&["prvabc59", "wtc-11"]), ["Zika virus pilot"]);
-    assert_eq!(found(&["acyclovir"]).len(), 2);
+    assert_eq!(found(&["acyclovir"]).len(), 3, "the two studies and the plaque assay named for it");
     assert_eq!(found(&["map2"]), ["Cortical organoids, HSV-1 and acyclovir"]);
     assert_eq!(found(&["written up"]), ["Zika virus pilot"]);
     assert!(found(&["acyclovir", "zika"]).is_empty());

@@ -3,7 +3,7 @@
 # The built modules are kept in library/plugins/<id>/analysis.wasm, so labtrack builds without this.
 [workspace]
 resolver = "2"
-members = ["bca", "qpcr"]
+members = ["bca", "plaque", "qpcr"]
 
 [workspace.package]
 version = "0.1.0"

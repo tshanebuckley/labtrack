@@ -1,210 +1,64 @@
-//! Bar charts drawn from what an analysis worked out: a bar for each condition, its error bar, and a point for
-//! every biological replicate behind it.
+//! Charts on the screen.
 //!
-//! The bars lie on their side by default, so that a condition's name can be read straight off the y axis. The
-//! numbers are the analysis's own: nothing here works anything out, it only places it.
+//! A bar chart is the very SVG that *Save the figure* writes, drawn here as a picture: there is one drawing, so
+//! nothing can look right on screen and come out wrong in a paper. The standard curve is drawn here instead,
+//! because its slider has to be taken hold of.
 
 use crate::look;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use labtrack_core::figure::{self, Drawn, Look, Panel};
 use labtrack_core::plugin::{Bar, Chart};
+use std::sync::Arc;
 
-/// How wide a bar's track is, in pixels. A panel is this and its labels.
-const TRACK: f32 = 360.;
-const SHORT: f32 = 200.;
-const ROW: f32 = 22.;
+/// A millimetre, in the pixels a figure is laid out in.
+const MM: f32 = 96.0 / 25.4;
 
-/// The span the bars, their error bars and their points all fit in, with zero always on it.
-fn span(bars: &[&Bar]) -> (f64, f64) {
-    let (mut lo, mut hi) = (0.0f64, 0.0f64);
-    for b in bars {
-        let err = b.error.unwrap_or(0.0);
-        for v in [b.value - err, b.value + err].into_iter().chain(b.points.iter().map(|p| p.value)) {
-            lo = lo.min(v);
-            hi = hi.max(v);
-        }
-    }
-    if (hi - lo).abs() < f64::EPSILON {
-        hi = lo + 1.0;
-    }
-    let room = (hi - lo) * 0.06;
-    (lo - if lo < 0.0 { room } else { 0.0 }, hi + room)
+/// The figure for one chart, drawn as it will be saved.
+pub fn drawn(chart: &Chart, panels: Vec<(String, Vec<&Bar>)>, log: bool, width_mm: Option<f64>) -> Drawn {
+    let panels: Vec<Panel> = panels.into_iter().map(|(name, bars)| Panel { name, bars }).collect();
+    let mut series: Vec<&str> = panels.iter().flat_map(|p| &p.bars).map(|b| b.series.as_str()).collect();
+    series.sort_unstable();
+    series.dedup();
+    let look = Look { log, width_mm: width_mm.unwrap_or_else(|| Look::fits(&panels, series.len())), ..Look::of(chart) };
+    figure::draw(&panels, &look)
 }
 
-/// The same span, in powers of ten: only values above zero can be drawn, and the baseline is always on it.
-fn span_log(bars: &[&Bar]) -> (f64, f64) {
-    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
-    for b in bars {
-        let err = b.error.unwrap_or(0.0);
-        for v in [b.value, b.value - err, b.value + err].into_iter().chain(b.points.iter().map(|p| p.value)).filter(|v| *v > 0.0) {
-            lo = lo.min(v.log10());
-            hi = hi.max(v.log10());
-        }
-    }
-    (lo.min(0.0) - 0.15, hi.max(0.0) + 0.15)
+/// The figure, as a picture on the screen. Its id follows its bytes, so a change is drawn at once.
+pub fn figure_image(drawn: &Drawn, zoom: f32) -> Div {
+    let id = {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        drawn.svg.hash(&mut h);
+        h.finish()
+    };
+    let image = Arc::new(Image { format: ImageFormat::Svg, bytes: drawn.svg.clone().into_bytes(), id });
+    div()
+        .p_2()
+        .bg(rgb(0xFFFFFF))
+        .rounded_lg()
+        .border_1()
+        .border_color(rgb(0xD9E2EC))
+        .child(img(image).w(px(drawn.width_mm as f32 * MM * zoom)).h(px(drawn.height_mm as f32 * MM * zoom)))
 }
 
 fn tidy(v: f64) -> String {
-    // Arithmetic leaves a zero as 5.9e-16; it is a zero.
     if v.abs() < 1e-9 {
         return "0".into();
     }
     let s = match v.abs() {
         x if x >= 100.0 => format!("{v:.0}"),
         x if x >= 10.0 => format!("{v:.1}"),
-        x if x >= 0.01 || x == 0.0 => format!("{v:.2}"),
+        x if x >= 0.01 => format!("{v:.2}"),
         _ => format!("{v:.2e}"),
     };
-    s.trim_end_matches('0').trim_end_matches('.').to_string()
-}
-
-/// One chart: every bar of it that is to be shown, under its name. `log` draws it in powers of ten, which is
-/// how a fold change is read; a bar then grows from the baseline (one) rather than from zero.
-pub fn panel(chart: &Chart, bars: Vec<&Bar>, wide: bool, log: bool, cx: &App) -> Div {
-    let track = if wide { TRACK } else { SHORT };
-    let scale = move |v: f64| if log { v.max(f64::MIN_POSITIVE).log10() } else { v };
-    let (lo, hi) = match log {
-        false => span(&bars),
-        true => {
-            let (a, b) = span_log(&bars);
-            (a, b)
-        }
-    };
-    let at = move |v: f64| ((scale(v) - lo) / (hi - lo) * track as f64) as f32;
-    let foot = if log { chart.baseline.unwrap_or(1.0) } else { 0.0 };
-    let zero = at(foot);
-    // The genes (or whatever the series are), in the order they first appear, for the colours and the key.
-    let mut series: Vec<&str> = vec![];
-    for b in &bars {
-        if !b.series.is_empty() && !series.contains(&b.series.as_str()) {
-            series.push(&b.series);
-        }
-    }
-    let colour = |s: &str| {
-        let i = series.iter().position(|x| *x == s).unwrap_or(0);
-        look::GROUPS[i % look::GROUPS.len()]
-    };
-    // A row for each bar, under the heading of the group it belongs to.
-    let mut rows: Vec<AnyElement> = vec![];
-    let mut group = String::new();
-    for b in &bars {
-        if b.group != group {
-            group = b.group.clone();
-            rows.push(
-                div()
-                    .mt(px(if rows.is_empty() { 0. } else { 6. }))
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(SharedString::from(b.group.clone()))
-                    .into_any_element(),
-            );
-        }
-        if log && b.value <= 0.0 {
-            rows.push(div().text_size(px(11.)).child(SharedString::from(format!("{}: not on a log axis", b.series))).into_any_element());
-            continue;
-        }
-        let (from, to) = (zero.min(at(b.value)), zero.max(at(b.value)));
-        let body = div()
-            .relative()
-            .w(px(track))
-            .h(px(ROW))
-            .flex_none()
-            // The bar itself, growing from zero.
-            .child(div().absolute().left(px(from)).top(px(5.)).w(px((to - from).max(1.))).h(px(ROW - 10.)).bg(rgb(colour(&b.series))))
-            // Zero, so that a bar going the other way can be read.
-            .child(div().absolute().left(px(zero)).top(px(0.)).w(px(1.)).h(px(ROW)).bg(rgb(0x9FB3C8)))
-            .when(b.error.is_some_and(|e| e > 0.0 && (!log || b.value - e > 0.0)), |d| {
-                let e = b.error.unwrap_or(0.0);
-                let (a, z) = (at(b.value - e), at(b.value + e));
-                d.child(div().absolute().left(px(a)).top(px(ROW / 2. - 1.)).w(px((z - a).max(1.))).h(px(1.5)).bg(rgb(0x334E68)))
-                    .child(div().absolute().left(px(a)).top(px(4.)).w(px(1.5)).h(px(ROW - 8.)).bg(rgb(0x334E68)))
-                    .child(div().absolute().left(px(z - 1.5)).top(px(4.)).w(px(1.5)).h(px(ROW - 8.)).bg(rgb(0x334E68)))
-            })
-            // One point for each biological replicate.
-            .children(b.points.iter().filter(|p| !log || p.value > 0.0).map(|p| {
-                div()
-                    .absolute()
-                    .left(px(at(p.value) - 3.))
-                    .top(px(ROW / 2. - 3.))
-                    .size(px(6.))
-                    .rounded_full()
-                    .bg(rgb(0xFFFFFF))
-                    .border_1()
-                    .border_color(rgb(0x243B53))
-            }));
-        rows.push(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .when(!b.series.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .w(px(76.))
-                            .flex_none()
-                            .text_size(px(11.))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(SharedString::from(b.series.clone())),
-                    )
-                })
-                .child(body)
-                .child(div().text_size(px(11.)).child(SharedString::from(match b.error {
-                    Some(e) if e > 0.0 => format!("{} ± {}", tidy(b.value), tidy(e)),
-                    _ => tidy(b.value),
-                })))
-                .into_any_element(),
-        );
-    }
-    let axis = div()
-        .flex()
-        .gap_2()
-        .text_size(px(10.))
-        .text_color(cx.theme().muted_foreground)
-        .when(!series.is_empty(), |d| d.child(div().w(px(76.)).flex_none()))
-        .child(
-            div()
-                .w(px(track))
-                .flex_none()
-                .flex()
-                .justify_between()
-                .child(SharedString::from(if log { tidy(10f64.powf(lo)) } else { tidy(lo) }))
-                .child(SharedString::from(match log {
-                    true => format!("{} · in powers of ten", chart.value_name),
-                    false => chart.value_name.clone(),
-                }))
-                .child(SharedString::from(if log { tidy(10f64.powf(hi)) } else { tidy(hi) })),
-        );
-    div()
-        .p_3()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(0x9FB3C8))
-        .bg(rgb(0xFBFCFE))
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(chart.name.clone())))
-        .when(!chart.note.is_empty(), |d| {
-            d.child(div().text_size(px(11.)).text_color(cx.theme().muted_foreground).child(SharedString::from(chart.note.clone())))
-        })
-        .children(rows)
-        .child(axis)
-        .when_some(chart.baseline, |d, b| {
-            d.child(
-                div()
-                    .text_size(px(10.))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(SharedString::from(format!("The control group sits at {}.", tidy(b)))),
-            )
-        })
-        .when(!chart.error_name.is_empty(), |d| {
-            d.child(div().text_size(px(10.)).text_color(cx.theme().muted_foreground).child(SharedString::from(chart.error_name.clone())))
-        })
+    // Only after a decimal point: 2160 must not become 216.
+    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
 }
 
 /// The standard curve: the standards as dots, the fit as a line, and the samples read off it.
-pub fn curve(chart: &Chart, cx: &App) -> Div {
+pub fn curve(chart: &Chart, mark: Option<f64>, cx: &App) -> Div {
     let Some(c) = &chart.curve else { return div() };
     let (w, h) = (300.0f32, 180.0f32);
     let all: Vec<(f64, f64)> = c.points.iter().chain(c.unknowns.iter()).chain(c.fit.iter()).map(|d| (d.x, d.y)).collect();
@@ -271,6 +125,10 @@ pub fn curve(chart: &Chart, cx: &App) -> Div {
                 .border_1()
                 .border_color(rgb(0xD9E2EC))
                 .children(line)
+                .when_some(mark.filter(|m| *m >= x0 && *m <= x1), |d, m| {
+                    let (l, _) = px_of(m, y0);
+                    d.child(div().absolute().left(px(l)).top(px(0.)).w(px(1.5)).h(px(h)).bg(rgb(0xD55E00)))
+                })
                 .children(c.points.iter().map(|d| dot(d.x, d.y, 0xFFFFFF, 7.)))
                 .children(c.unknowns.iter().map(|d| dot(d.x, d.y, look::TEAL, 7.))),
         )

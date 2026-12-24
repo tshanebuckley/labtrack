@@ -21,7 +21,11 @@ thiserror = "2"
 # Analyses run in WebAssembly, with nothing but the job they are given (plugin.rs). No "wat": only real modules.
 wasmi = { version = "2", default-features = false, features = ["std", "validate", "stable", "auto-dispatch"] }
 uuid = { version = "1", features = ["v7", "serde"] }
+image = { version = "0.25.10", default-features = false, features = ["tiff", "png"] }
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "raster-images"] }
+tiff = "0.11.3"
 
 [dev-dependencies]
 labdomain = { path = "../../vendor/labdomain", features = ["stand-in"] }
 tempfile = "3"
+tiff = "0.11.3"

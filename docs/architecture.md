@@ -102,6 +102,13 @@ the first stays, and a wrong one is corrected like any other.
 link to its own graph and gathers the conditions it was under, so the analysis never asks a person to retype a condition. The
 groups are the conditions that *differ* between the run's samples, unless they are named in the settings.
 
+**One drawing, for the screen and for the paper.** `figure::draw` turns a chart into SVG, and the Analyses screen
+shows that SVG rather than a picture of its own, so nothing can look right on screen and come out wrong in a
+figure. Saving as TIFF or PNG rasterises the same bytes with `resvg` at the dots per inch asked for, and the TIFF
+carries its resolution so a journal can read it. Text is left as text in the SVG, which is what makes it editable
+in Illustrator and sharp at any size; it needs fonts at the time it is rasterised, which is why the SVG, not the
+TIFF, is the file to send.
+
 ## Common changes
 
 - **Something new to record about a condition, a sample, a plate size:** a JSON file, no code
@@ -109,5 +116,8 @@ groups are the conditions that *differ* between the run's samples, unless they a
 - **A new kind of entry:** a variant of `event::Action`, what it does in `Track::apply`, its words in
   `report::says`, and a dialog in `app/src/sheet.rs`. Give new fields `#[serde(default)]`, so that older entries can be read.
 - **A new column in the inventory:** `report::Row` and `report::csv`, then `COLUMNS` in `app/src/samples.rs`.
+- **A new kind of sample taken from a vessel:** a YAML file in `library/samples/`, then a new version of each
+  graph template that can take it (`culture@3` and `organoid@3` added `supernatant@1`). Old graphs keep the
+  version they started with until they are moved on.
 - **A new analysis:** a folder in `library/plugins/`, or a crate in `plugins/` for one that ships. The declaration says the kinds
   of cell (`roles`) and what to ask about each (`fields`); `plugins/build.sh` builds the module. Nothing in the app changes.

@@ -1,0 +1,39 @@
+id: plaque_run
+version: 1
+name: Plaque assay
+prefix: PQ
+form: run
+stored: false
+fields:
+  - key: cells
+    label: Cells
+    type: dropdown
+    allowCustom: true
+    options: [Rabbit skin, Vero, Vero E6, BHK-21]
+    default: Rabbit skin
+  - key: plate
+    label: Plate
+    type: dropdown
+    allowCustom: true
+    options: [24 wells, 12 wells, 6 wells]
+    default: 24 wells
+  - key: inoculum
+    label: Inoculum
+    type: number
+    units: [µL]
+    default: '250'
+  - key: overlay
+    label: Overlay
+    type: dropdown
+    allowCustom: true
+    options: [0.5% methylcellulose, 1% agarose, 2% methylcellulose]
+  - key: days
+    label: Days under overlay
+    type: number
+  - key: stain
+    label: Stained with
+    type: dropdown
+    allowCustom: true
+    options: [Crystal violet, Neutral red]
+description: One plate of a plaque assay, with supernatants of any study on it.
+order: 11

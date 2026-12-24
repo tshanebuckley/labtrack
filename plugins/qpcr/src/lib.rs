@@ -177,14 +177,26 @@ fn groups(job: &Job, samples: &[String], known: &BTreeMap<&str, &Input>, out: &m
     } else {
         ids = chosen;
     }
+    // What a condition is called, taken from whichever cDNA was under it.
+    let name_of = |id: &str| -> String {
+        samples
+            .iter()
+            .filter_map(|s| known.get(s.as_str()))
+            .flat_map(|i| &i.conditions)
+            .find(|c| c.id == id)
+            .map(|c| c.name.to_lowercase())
+            .unwrap_or_else(|| id.replace('_', " "))
+    };
     let mut out_map = BTreeMap::new();
     for s in samples {
         let input = known[s.as_str()];
         let parts: Vec<String> = ids
             .iter()
-            .map(|id| input.condition(id))
-            .filter(|t| !t.is_empty())
-            .map(|t| t.to_string())
+            // Never under it at all is itself what tells this one from the others.
+            .map(|id| match input.condition(id) {
+                "" => format!("No {}", name_of(id)),
+                text => text.to_string(),
+            })
             .collect();
         let name = if parts.is_empty() { input.study.clone() } else { parts.join(" · ") };
         out_map.insert(s.clone(), if name.is_empty() { input.code.clone() } else { name });

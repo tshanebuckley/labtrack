@@ -23,7 +23,7 @@ macro_rules! built_in {
     };
 }
 type BuiltIn = (&'static str, &'static str, &'static [u8]);
-const BUILT_IN: &[BuiltIn] = built_in!["qpcr", "bca"];
+const BUILT_IN: &[BuiltIn] = built_in!["qpcr", "bca", "plaque"];
 
 /// How long an analysis may run, in steps of WebAssembly (about a second on a slow computer).
 const STEPS: u64 = 400_000_000;

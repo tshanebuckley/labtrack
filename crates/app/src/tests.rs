@@ -15,6 +15,13 @@ struct Bench<'a> {
 
 impl<'a> Bench<'a> {
     fn open(cx: &'a mut TestAppContext, demo: bool) -> Self {
+        Self::sized(cx, demo, size(px(1440.), px(900.)))
+    }
+    /// A window tall enough that a whole analysis, charts and all, is in view at once.
+    fn tall(cx: &'a mut TestAppContext, demo: bool) -> Self {
+        Self::sized(cx, demo, size(px(1440.), px(2600.)))
+    }
+    fn sized(cx: &'a mut TestAppContext, demo: bool, window_size: gpui_kit::Size<gpui_kit::Pixels>) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let mut lib = Library::built_in();
         for unit in labtrack_core::demo::units() {
@@ -32,7 +39,7 @@ impl<'a> Bench<'a> {
         });
         let mut shell = None;
         let path = folder.path().to_path_buf();
-        let window = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+        let window = cx.open_window(window_size, |window, cx| {
             let view = cx.new(|cx| Shell::new(store, lib, path, window, cx));
             shell = Some(view.clone());
             Root::new(view, window, cx)
@@ -251,7 +258,7 @@ fn a_study_is_completed_found_and_reopened(cx: &mut TestAppContext) {
     b.ok();
     assert_eq!(
         b.read(|s| (s.studies, s.active().count(), s.store.track(organoids.0).unwrap().completed.is_some())),
-        (Studies::Completed, 4, true)
+        (Studies::Completed, 5, true)
     );
     b.click("studies-active");
     assert!(b.read(|s| s.selected().unwrap().0.completed.is_none()));
@@ -259,7 +266,7 @@ fn a_study_is_completed_found_and_reopened(cx: &mut TestAppContext) {
     b.run(|_, cx| shell.update(cx, |s, cx| s.select(organoids.0, Some(organoids.1), cx)));
     b.ask("reopen");
     b.ok();
-    assert_eq!(b.read(|s| (s.studies, s.active().count())), (Studies::Active, 5));
+    assert_eq!(b.read(|s| (s.studies, s.active().count())), (Studies::Active, 6));
 }
 
 #[gpui_kit::test]
@@ -737,4 +744,79 @@ fn bca_readings_make_a_curve_and_loading_volumes(cx: &mut TestAppContext) {
     assert!((1400.0..2300.0).contains(&first), "a lysate of a few mg/mL: {first}");
     let load: f64 = table.rows[0][6].parse().unwrap();
     assert!((20.0 / (first / 1000.0) - load).abs() < 0.2, "20 µg of it: {load} µL");
+}
+
+/// A plaque assay from end to end, and the figure that comes off it.
+#[gpui_kit::test]
+fn plaque_counts_become_a_titre_and_a_figure(cx: &mut TestAppContext) {
+    use labtrack_core::plugin::Mark;
+    let mut b = Bench::tall(cx, true);
+    b.click("nav-analysis");
+    let code =
+        b.read(|s| s.store.tracks().iter().flat_map(|t| t.nodes.iter()).find(|n| n.kind == "plaque_run").map(|n| n.code.clone()).unwrap());
+    b.click(gpui_kit::SharedString::from(format!("run-{code}")));
+    assert_eq!(b.read(|s| s.work.plugin.clone()), Some("plaque".into()));
+    let supernatants = b.read(|s| {
+        let (t, n) = s.work.run.unwrap();
+        let run = s.store.track(t).unwrap().node(n).unwrap();
+        labtrack_core::analysis::inputs(&s.store, run).iter().map(|i| i.code.clone()).collect::<Vec<_>>()
+    });
+    assert_eq!(supernatants.len(), 2, "one off each infected condition: {supernatants:?}");
+
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/plaque-counts.csv");
+    b.type_in("analysis-path", file);
+    b.click("analysis-open");
+
+    // Three wells of each dilution of each supernatant, as they lie in the file.
+    let mut marks: Vec<Mark> = vec![];
+    let rows = b.read(|s| s.work.sheet().unwrap().rows.clone());
+    let mut counted: std::collections::BTreeMap<String, usize> = Default::default();
+    for (row, line) in rows.iter().enumerate() {
+        let (sample, dilution) = (line.get(1).cloned().unwrap_or_default(), line.get(2).cloned().unwrap_or_default());
+        if !sample.starts_with("SN-") || dilution.parse::<f64>().is_err() {
+            continue;
+        }
+        let n = counted.entry(format!("{sample}/{dilution}")).or_default();
+        *n += 1;
+        let values = [("sample", sample.as_str()), ("dilution", dilution.as_str()), ("replicate", &n.to_string())]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .into();
+        marks.push(Mark { row, col: 3, role: "count".into(), values });
+    }
+    assert_eq!(marks.len(), 24, "a 24-well plate");
+    b.run(|_, _| ());
+    let shell = b.shell.clone();
+    b.cx.update(|cx| shell.update(cx, |s, _| s.work.marks = marks));
+    b.click("analysis-run");
+
+    let out = b.read(|s| s.work.outcome.clone()).expect("it worked out");
+    assert_eq!(out.problems, Vec::<String>::new(), "{:?}", out.notes);
+    let titres = out.tables.iter().find(|t| t.id == "titres").unwrap();
+    let log = |code: &str| titres.rows.iter().find(|r| r[0] == code).unwrap()[3].parse::<f64>().unwrap();
+    // The counts were made from 4 × 10⁶ and 2.5 × 10⁵ PFU/mL, 250 µL a well.
+    assert!((log("SN-0001") - 4e6f64.log10()).abs() < 0.03, "{}", log("SN-0001"));
+    assert!((log("SN-0002") - 2.5e5f64.log10()).abs() < 0.03, "{}", log("SN-0002"));
+    // Acyclovir held it back, which is what the two bars are there to show.
+    let chart = out.charts.iter().find(|c| c.id == "titre").unwrap();
+    assert_eq!(chart.bars.len(), 2);
+    assert!(chart.bars.iter().any(|b| b.group.contains("Acyclovir")), "{:?}", chart.bars);
+    assert!(chart.bars.iter().any(|b| b.group.starts_with("No ")), "the one that had none says so: {:?}", chart.bars);
+
+    // The figure: what is on the screen is what is written, as SVG and as a TIFF at 300 dpi.
+    b.click("save-titre-svg");
+    b.click("save-titre-tiff");
+    let folder = b.read(|s| s.folder.join("figures"));
+    let svg = std::fs::read_to_string(folder.join(format!("{code} titre.svg"))).expect("the SVG");
+    assert!(svg.starts_with("<svg xmlns=") && svg.contains("PFU/mL") && svg.contains("Acyclovir"));
+    let tiff = std::fs::read(folder.join(format!("{code} titre.tiff"))).expect("the TIFF");
+    assert!(tiff.starts_with(b"II") || tiff.starts_with(b"MM"));
+    assert!(b.read(|s| s.work.saved.clone()).is_some_and(|s| s.starts_with("Saved")));
+
+    // The figure follows what is on the screen: split the conditions and it has two panels, not one.
+    let one = b.read(|s| s.work.width_mm);
+    assert_eq!(one, None, "the width suits what is in it until it is set");
+    b.click("panels-each");
+    b.click("save-titre-svg");
+    let split = std::fs::read_to_string(folder.join(format!("{code} titre.svg"))).unwrap();
+    assert!(split.len() > svg.len() && split.matches("rotate(-90").count() == 1, "two panels, one value axis");
 }

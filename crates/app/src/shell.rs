@@ -10,7 +10,8 @@ use chrono::NaiveDate;
 #[allow(unused_imports)]
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme, Selectable, Sizable, WindowExt, button::Button, input::Input, input::InputState, notification::Notification,
+    ActiveTheme, Selectable, Sizable, WindowExt, button::Button, input::Input, input::InputEvent as TextEvent, input::InputState,
+    notification::Notification,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -124,6 +125,19 @@ impl Shell {
         subscriptions.extend(search.watch(cx));
         Self::watch_github(window, cx);
         let work = crate::analysis::Work::new(&folder, window, cx);
+        // Counting a plate by eye: what is typed goes straight into the well, and Enter moves on to the next.
+        let cell = work.cell_box.clone();
+        subscriptions.push(cx.subscribe(&cell, |this, state, event: &TextEvent, cx| match event {
+            TextEvent::Change => {
+                let typed = state.read(cx).value().to_string();
+                this.write_cell(&typed, cx);
+            }
+            TextEvent::PressEnter { shift, .. } => {
+                this.work.move_next = Some(*shift);
+                cx.notify();
+            }
+            _ => {}
+        }));
         let first = store.tracks().iter().find(|t| t.completed.is_none());
         let track = first.map(|t| t.id);
         let node = first.and_then(|t| t.nodes.first()).map(|n| n.id);

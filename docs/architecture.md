@@ -109,6 +109,17 @@ carries its resolution so a journal can read it. Text is left as text in the SVG
 in Illustrator and sharp at any size; it needs fonts at the time it is rasterised, which is why the SVG, not the
 TIFF, is the file to send.
 
+**A label is not a correction.** A condition can be shown on a figure under another name (`Analysis::labels`,
+keyed by the condition's own words). Nothing else uses the label: the panels, the groups, the tables and the
+plugin all go on seeing what the condition says, and the record keeps both. So a figure can read `Acyclovir`
+while the entry still says `HSV1 17syn+ MOI 0.1 · Acyclovir 50µM`, and nothing is lost by making a figure
+readable.
+
+**A plate counted by eye is a sheet with no file.** `Sheet::typed` is true when nothing was read from a file,
+and only then can its cells be typed into — a file that *was* read stays as it came, which is what makes the
+record worth having. Such a sheet is laid out as the plate is, lettered down and numbered across, so `well_at`
+can say which well a cell stands for.
+
 ## Common changes
 
 - **Something new to record about a condition, a sample, a plate size:** a JSON file, no code

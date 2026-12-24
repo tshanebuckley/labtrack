@@ -15,9 +15,11 @@ use std::sync::Arc;
 /// A millimetre, in the pixels a figure is laid out in.
 const MM: f32 = 96.0 / 25.4;
 
-/// The figure for one chart, drawn as it will be saved.
-pub fn drawn(chart: &Chart, panels: Vec<(String, Vec<&Bar>)>, log: bool, width_mm: Option<f64>) -> Drawn {
-    let panels: Vec<Panel> = panels.into_iter().map(|(name, bars)| Panel { name, bars }).collect();
+/// The figure for one chart, drawn as it will be saved. The bars are owned because a condition may be shown
+/// under a name a person gave it, which is not the condition's own words.
+pub fn drawn(chart: &Chart, panels: Vec<(String, Vec<Bar>)>, log: bool, width_mm: Option<f64>) -> Drawn {
+    let held = panels;
+    let panels: Vec<Panel> = held.iter().map(|(name, bars)| Panel { name: name.clone(), bars: bars.iter().collect() }).collect();
     let mut series: Vec<&str> = panels.iter().flat_map(|p| &p.bars).map(|b| b.series.as_str()).collect();
     series.sort_unstable();
     series.dedup();

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0
+
+- **Counting by eye.** *Count by eye* lays out an empty plate the shape of the one the run was done on — rows
+  lettered, columns numbered — and the counts are typed straight into the wells. Enter moves to the next well and
+  Shift-Enter back, so a plate is counted without the mouse. What is typed is what is recorded.
+- **Names on the figure.** Each condition above the charts is a box: type another name and the figure says that
+  instead. The condition's own words are untouched and stay the key to everything, so a renamed axis is a label,
+  not a correction; ↺ puts it back. The names are recorded with the analysis, and changing one makes the analysis
+  worth recording again.
+
 ## 0.7.0
 
 - **Figures for a paper.** A bar chart is now drawn as SVG, and what is on the screen is the very file that is

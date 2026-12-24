@@ -820,3 +820,121 @@ fn plaque_counts_become_a_titre_and_a_figure(cx: &mut TestAppContext) {
     let split = std::fs::read_to_string(folder.join(format!("{code} titre.svg"))).unwrap();
     assert!(split.len() > svg.len() && split.matches("rotate(-90").count() == 1, "two panels, one value axis");
 }
+
+/// Counting a plaque assay by eye: an empty plate, typed into well by well, then worked out.
+#[gpui_kit::test]
+fn a_plate_is_counted_by_eye(cx: &mut TestAppContext) {
+    use labtrack_core::plugin::Mark;
+    let mut b = Bench::tall(cx, true);
+    b.click("nav-analysis");
+    let code =
+        b.read(|s| s.store.tracks().iter().flat_map(|t| t.nodes.iter()).find(|n| n.kind == "plaque_run").map(|n| n.code.clone()).unwrap());
+    b.click(gpui_kit::SharedString::from(format!("run-{code}")));
+    b.click("analysis-plate");
+    // The shape of the plate the run was done on, read off the run itself.
+    let (rows, columns) = b.read(|s| {
+        let sheet = s.work.sheet().unwrap();
+        (sheet.rows.len(), sheet.rows[0].len())
+    });
+    assert_eq!((rows, columns), (5, 7), "a 24-well plate, with its letters and numbers");
+    assert!(b.read(|s| s.work.sheet().unwrap().typed()));
+    assert_eq!(b.read(|s| s.work.editing), Some((1, 1)), "the cursor starts in A1");
+
+    // Type a count, press Enter, and the next well is ready: a plate is counted without the mouse.
+    b.type_in("cell-B2", "12");
+    assert_eq!(b.read(|s| s.work.sheet().unwrap().rows[1][1].clone()), "12", "A1");
+    b.run(|w, cx| w.press("enter", cx));
+    assert_eq!(b.read(|s| s.work.editing), Some((1, 2)), "on to A2");
+    b.type_in("cell-C2", "9");
+    b.run(|w, cx| w.press("enter", cx));
+    b.type_in("cell-D2", "15");
+    // Shift-Enter goes back to the well before.
+    b.run(|w, cx| w.press("shift-enter", cx));
+    assert_eq!(b.read(|s| s.work.editing), Some((1, 2)), "back to A2");
+    assert_eq!(b.read(|s| s.work.sheet().unwrap().rows[1][1..4].to_vec()), ["12", "9", "15"]);
+
+    // The end of a row carries on at the start of the next.
+    b.cx.update({
+        let shell = b.shell.clone();
+        move |cx| shell.update(cx, |s, _| s.work.editing = Some((1, 6)))
+    });
+    b.run(|w, cx| w.press("enter", cx));
+    assert_eq!(b.read(|s| s.work.editing), Some((2, 1)), "A6 is followed by B1");
+
+    // Mark the three wells as one supernatant at one dilution and work it out.
+    let supernatant = b.read(|s| {
+        let (t, n) = s.work.run.unwrap();
+        let run = s.store.track(t).unwrap().node(n).unwrap();
+        labtrack_core::analysis::inputs(&s.store, run)[0].code.clone()
+    });
+    let marks: Vec<Mark> = (1..=3)
+        .map(|c| Mark {
+            row: 1,
+            col: c,
+            role: "count".into(),
+            values: [("sample", supernatant.as_str()), ("dilution", "4"), ("replicate", &c.to_string())]
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .into(),
+        })
+        .collect();
+    let shell = b.shell.clone();
+    b.cx.update(|cx| shell.update(cx, |s, _| s.work.marks = marks));
+    b.click("analysis-run");
+    let out = b.read(|s| s.work.outcome.clone()).expect("it worked out");
+    assert_eq!(out.problems, Vec::<String>::new(), "{:?}", out.notes);
+    // 12 is the mean of 12, 9 and 15, and 12 ÷ (0.25 mL × 10⁻⁴) is 4.8 × 10⁵ PFU/mL.
+    let titres = out.tables.iter().find(|t| t.id == "titres").unwrap();
+    let log: f64 = titres.rows[0][3].parse().unwrap();
+    assert!((log - 4.8e5f64.log10()).abs() < 0.01, "{log}");
+
+    // What was typed is what is recorded: the plate goes in as it stands.
+    b.click("analysis-keep");
+    let kept = b.read(|s| {
+        let (t, n) = s.work.run.unwrap();
+        let track = s.store.track(t).unwrap();
+        labtrack_core::analysis::of_node(track, n).last().map(|(_, a)| (a.sheet.rows[1][1..4].to_vec(), a.sheet.typed()))
+    });
+    assert_eq!(kept, Some((vec!["12".to_string(), "9".into(), "15".into()], true)));
+}
+
+/// A condition can be called something else on the figure, and what it is called never changes what it is.
+#[gpui_kit::test]
+fn a_condition_can_be_renamed_on_the_figure(cx: &mut TestAppContext) {
+    let mut b = Bench::tall(cx, true);
+    b.click("nav-analysis");
+    let code =
+        b.read(|s| s.store.tracks().iter().flat_map(|t| t.nodes.iter()).find(|n| n.kind == "plaque_run").map(|n| n.code.clone()).unwrap());
+    b.click(gpui_kit::SharedString::from(format!("run-{code}")));
+    let groups = b.read(|s| s.work.panels.keys().cloned().collect::<Vec<_>>());
+    assert_eq!(groups.len(), 2, "{groups:?}");
+    let long = groups.iter().find(|g| g.contains("Acyclovir")).unwrap().clone();
+
+    // The figure says what the condition says, until it is given another name.
+    b.click("save-titre-svg");
+    let file = b.read(|s| s.folder.join("figures").join(format!("{code} titre.svg")));
+    assert!(std::fs::read_to_string(&file).unwrap().contains("Acyclovir"));
+
+    b.type_in(gpui_kit::SharedString::from(format!("label-{long}")), "ACV");
+    assert_eq!(b.read(|s| s.work.labels.get(&long).cloned()), Some("ACV".into()));
+    // The condition's own words are untouched: the label stands for them, it does not replace them.
+    assert!(b.read(|s| s.work.panels.contains_key(&long)), "still keyed by what the condition says");
+    assert!(b.read(|s| {
+        let (t, n) = s.work.run.unwrap();
+        let run = s.store.track(t).unwrap().node(n).unwrap();
+        labtrack_core::analysis::inputs(&s.store, run).iter().any(|i| i.conditions.iter().any(|c| c.text == "Acyclovir 50µM"))
+    }));
+    b.click("save-titre-svg");
+    let renamed = std::fs::read_to_string(&file).unwrap();
+    assert!(renamed.contains(">ACV<") && !renamed.contains("Acyclovir"), "the figure says what it was told to");
+
+    // Recorded with the analysis, so the figure comes back the same; and the arrow puts it back.
+    b.click("analysis-keep");
+    let kept = b.read(|s| {
+        let (t, n) = s.work.run.unwrap();
+        let track = s.store.track(t).unwrap();
+        labtrack_core::analysis::of_node(track, n).last().map(|(_, a)| a.labels.clone()).unwrap_or_default()
+    });
+    assert_eq!(kept.get(&long).map(String::as_str), Some("ACV"));
+    b.click(gpui_kit::SharedString::from(format!("unname-{long}")));
+    assert_eq!(b.read(|s| s.work.labels.get(&long).cloned()), None, "back to what the condition says");
+}

@@ -3,7 +3,12 @@
 use crate::{Result, error::refuse};
 
 pub fn name(row: usize, col: usize) -> String {
-    format!("{}{}", (b'A' + row as u8) as char, col + 1)
+    format!("{}{}", row_name(row), col + 1)
+}
+
+/// A plate row's letter.
+pub fn row_name(row: usize) -> String {
+    ((b'A' + (row.min(25)) as u8) as char).to_string()
 }
 
 /// Row and column (from 0) of a well name.

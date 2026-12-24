@@ -64,6 +64,11 @@ Each chart has a bar for each condition with its error bar and a point for every
 condition is in one graph to begin with; the chips above the charts move one into a graph of its own, put it back
 with others, or hide it. A fold change is drawn in powers of ten, or straight.
 
+Each condition's chip is a box: type another name into it and the figure says that instead — `HSV1 17syn+ MOI 0.1
+· Acyclovir 50µM` becomes `Acyclovir` on the axis. The condition's own words are untouched and stay the key to
+everything the analysis does, so a renamed axis is a label and not a correction; ↺ puts it back. The names are
+recorded with the analysis, so the figure comes back the same.
+
 What is on the screen is the figure: the chart is an SVG, and *SVG*, *TIFF* and *PNG* under it write that very
 drawing to `figures/` beside the data. Send a journal the SVG, which stays sharp and can be opened in Illustrator;
 the TIFF is drawn at 300 dpi and carries that in the file. The figure is sized to what is in it, or held to 85,
@@ -80,6 +85,11 @@ rather than giving a volume.
 *Work it out* only works it out. *Record it* writes an entry holding the file as it was imported, what each cell was said to be,
 the settings, and the answer — so the same numbers can be read again years later, whatever the analysis does by then. Running it
 again records another entry; the first stays.
+
+A plate that was counted by eye rather than read by an instrument is typed in instead: *Count by eye* lays out an
+empty plate the shape of the one the run was done on, rows lettered and columns numbered as they are on the plate.
+Type a count, press Enter, and the next well is ready; Shift-Enter goes back. The plate is marked up the same way,
+and what was typed is what is recorded.
 
 There are files to try it on in [`examples/`](examples/), which are the ones the demo uses.
 

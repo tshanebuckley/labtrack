@@ -20,8 +20,12 @@ What was agreed on 2026-12-24, in this order. (Steps 1 to 3 are 0.4: templates a
 - A slider under the BCA curve: pick a concentration, and it says how much of each lysate and how much buffer make it.
 - Plaque assays: triplicate wells of a dilution series to PFU/mL, 250 µL a well, both configurable.
 
-## 8. Still to do
+## 8. Counting by eye and names on a figure — done in 0.8
 
-- Typing counts straight into a plate grid, for a plaque assay that was counted by eye rather than kept in a spreadsheet.
+- An empty plate the shape of the run's, counts typed into the wells, Enter to the next.
+- A condition can be shown under another name on a figure; its own words are kept and stay the key.
+
+## 9. Still to do
+
 - Installing a plugin from a repository, and saying which version of it an analysis was run with when it is read back.
 - A figure with several charts in it (fold change beside ΔΔCt), laid out as one file.

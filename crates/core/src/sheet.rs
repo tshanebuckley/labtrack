@@ -161,6 +161,54 @@ fn cell_text(cell: &calamine::Data) -> String {
     }
 }
 
+impl Sheet {
+    /// An empty plate to count into: the columns numbered across the top, the rows lettered down the side.
+    ///
+    /// Nothing is read from a file, so there is nothing to keep faith with: what the person types *is* the
+    /// reading, and the grid is laid out the way the plate is, so that a well is found by eye.
+    pub fn plate(name: &str, rows: usize, cols: usize) -> Sheet {
+        let rows = rows.clamp(1, MAX_ROWS - 1);
+        let cols = cols.clamp(1, MAX_COLS - 1);
+        let mut grid = vec![std::iter::once(String::new()).chain((1..=cols).map(|c| c.to_string())).collect::<Vec<_>>()];
+        for r in 0..rows {
+            let mut line = vec![crate::wells::row_name(r)];
+            line.extend(std::iter::repeat_n(String::new(), cols));
+            grid.push(line);
+        }
+        Sheet { name: name.into(), file: String::new(), rows: grid, cut: false }
+    }
+
+    /// Whether this is such a plate: typed here rather than read from a file.
+    pub fn typed(&self) -> bool {
+        self.file.is_empty()
+    }
+
+    /// The well a cell of a plate stands for ("B3"), where it is one of the cells to count in.
+    pub fn well_at(&self, row: usize, col: usize) -> Option<String> {
+        if !self.typed() || row == 0 || col == 0 {
+            return None;
+        }
+        let letter = self.rows.get(row)?.first()?;
+        let number = self.rows.first()?.get(col)?;
+        (!letter.is_empty() && !number.is_empty()).then(|| format!("{letter}{number}"))
+    }
+
+    /// Write into a cell, making room for it if the grid is smaller than that.
+    pub fn set(&mut self, row: usize, col: usize, value: &str) {
+        if row >= MAX_ROWS || col >= MAX_COLS {
+            return;
+        }
+        while self.rows.len() <= row {
+            self.rows.push(vec![]);
+        }
+        let line = &mut self.rows[row];
+        while line.len() <= col {
+            line.push(String::new());
+        }
+        line[col] = value.to_string();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,5 +228,43 @@ mod tests {
         // Windows-1252 from an older instrument: read, not refused.
         assert_eq!(text(b"Well,Note\nA1,20 \xb5L\n", "csv").unwrap().cell(1, 1), "20 µL");
         assert_eq!((Sheet::column_name(0), Sheet::column_name(26), Sheet::cell_name(6, 2)), ("A".into(), "AA".into(), "C7".into()));
+    }
+}
+
+#[cfg(test)]
+mod plate_tests {
+    use super::*;
+
+    #[test]
+    fn a_plate_to_count_into_is_laid_out_like_the_plate() {
+        let plate = Sheet::plate("PQ-0001 · counted by eye", 4, 6);
+        assert!(plate.typed(), "nothing was read from a file");
+        assert_eq!(plate.rows.len(), 5, "a row of column numbers, then four rows");
+        assert_eq!(plate.rows[0], ["", "1", "2", "3", "4", "5", "6"]);
+        assert_eq!(plate.rows[1][0], "A");
+        assert_eq!(plate.rows[4][0], "D");
+        // The cells inside stand for wells; the headings don't.
+        assert_eq!(plate.well_at(1, 1).as_deref(), Some("A1"));
+        assert_eq!(plate.well_at(4, 6).as_deref(), Some("D6"));
+        assert_eq!(plate.well_at(0, 3), None);
+        assert_eq!(plate.well_at(2, 0), None);
+        assert_eq!(plate.well_at(5, 1), None, "past the last row");
+
+        let mut plate = plate;
+        plate.set(2, 3, "17");
+        assert_eq!(plate.rows[2][3], "17");
+        assert_eq!(plate.well_at(2, 3).as_deref(), Some("B3"), "which is what was counted in B3");
+        // Beyond the grid: it grows rather than refusing.
+        plate.set(4, 6, "0");
+        assert_eq!(plate.rows[4][6], "0");
+    }
+
+    #[test]
+    fn a_file_that_was_read_is_not_a_plate_to_type_into() {
+        let sheet = text(b"a,b\n1,2\n", "csv").unwrap();
+        assert!(sheet.typed(), "until it is given the name of the file it came from");
+        let named = Sheet { file: "counts.csv".into(), ..sheet };
+        assert!(!named.typed());
+        assert_eq!(named.well_at(1, 1), None, "it is a file, not a plate");
     }
 }

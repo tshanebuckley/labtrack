@@ -25,6 +25,10 @@ pub struct Analysis {
     pub marks: Vec<Mark>,
     #[serde(default)]
     pub settings: BTreeMap<String, String>,
+    /// What a condition is called on the figure, where that isn't what the condition itself says. Keyed by the
+    /// condition's own words, which are never changed: a renamed axis is a label, not a correction.
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
     pub outcome: Outcome,
 }
 
@@ -34,6 +38,9 @@ pub struct Marked {
     pub sheet: Sheet,
     pub marks: Vec<Mark>,
     pub settings: BTreeMap<String, String>,
+    /// What to call a condition on the figure; see [`Analysis::labels`].
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
 }
 
 /// Who went into the run, as the analysis is given them: their codes, studies and conditions.
@@ -73,7 +80,7 @@ pub fn job(store: &Store, run: &Node, sheet: &Sheet, marks: &[Mark], settings: &
 
 /// Run an analysis and record it. The entry holds the plate, the marks and the answer.
 pub fn record(store: &mut Store, track: Uuid, entry: Entry, plugin: &Plugin, node: Uuid, marked: Marked) -> Result<Outcome> {
-    let Marked { sheet, marks, settings } = marked;
+    let Marked { sheet, marks, settings, labels } = marked;
     let Some(run) = store.track(track).and_then(|t| t.node(node)) else { refuse!("This run isn't there") };
     if run.class != Class::Sample {
         refuse!("An analysis is of a run, not of a vessel");
@@ -89,6 +96,7 @@ pub fn record(store: &mut Store, track: Uuid, entry: Entry, plugin: &Plugin, nod
         sheet,
         marks,
         settings,
+        labels,
         outcome: outcome.clone(),
     };
     store.record(entry.draft_for(track, Action::Analysed { node, analysis: Box::new(analysis) }))?;

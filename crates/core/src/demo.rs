@@ -295,7 +295,7 @@ fn analyse(store: &mut Store) -> Result<()> {
         }
         let settings =
             [("method".into(), "relative".into()), ("reference_genes".into(), "GAPDH".into()), ("max_spread".into(), "0.5".into())].into();
-        analysis::record(store, track, entry(1), plugin, node, Marked { sheet, marks, settings })?;
+        analysis::record(store, track, entry(1), plugin, node, Marked { sheet, marks, settings, ..Default::default() })?;
     }
 
     // ---- the plaque assay: three wells of each dilution of each supernatant
@@ -316,7 +316,7 @@ fn analyse(store: &mut Store) -> Result<()> {
         }
         let settings =
             [("volume".into(), "250".into()), ("countable_low".into(), "5".into()), ("countable_high".into(), "150".into())].into();
-        analysis::record(store, track, entry(1), plugin, node, Marked { sheet, marks, settings })?;
+        analysis::record(store, track, entry(1), plugin, node, Marked { sheet, marks, settings, ..Default::default() })?;
     }
 
     // ---- the BCA plate: the standards, then each lysate at two dilutions
@@ -349,7 +349,7 @@ fn analyse(store: &mut Store) -> Result<()> {
             ("target_volume".into(), "30".into()),
         ]
         .into();
-        analysis::record(store, track, entry(1), plugin, node, Marked { sheet, marks, settings })?;
+        analysis::record(store, track, entry(1), plugin, node, Marked { sheet, marks, settings, ..Default::default() })?;
     }
     Ok(())
 }

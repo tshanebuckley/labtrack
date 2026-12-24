@@ -64,6 +64,14 @@ pub struct Work {
     pub width_mm: Option<f64>,
     /// Where the last figure was saved.
     pub saved: Option<String>,
+    /// What a condition is called on the figure, by its own words. The words themselves are never changed.
+    pub labels: BTreeMap<String, String>,
+    pub label_boxes: BTreeMap<String, Entity<InputState>>,
+    /// The cell being typed into, on a plate counted by eye.
+    pub editing: Option<(usize, usize)>,
+    pub cell_box: Entity<InputState>,
+    /// Enter was pressed in a well: move on at the next draw, where there is a window to focus with.
+    pub move_next: Option<bool>,
     /// The concentration asked for under a standard curve, and the two ways of asking for it.
     pub want: Option<f64>,
     pub slider: Option<Entity<SliderState>>,
@@ -94,6 +102,11 @@ impl Work {
             linear: false,
             width_mm: None,
             saved: None,
+            labels: BTreeMap::new(),
+            label_boxes: BTreeMap::new(),
+            editing: None,
+            cell_box: text_input("", "", window, cx),
+            move_next: None,
             want: None,
             slider: None,
             want_box: text_input("", "e.g. 500", window, cx),
@@ -139,6 +152,8 @@ impl Shell {
         self.work.outcome = None;
         self.work.recorded = false;
         self.work.panels.clear();
+        self.work.labels.clear();
+        self.work.label_boxes.clear();
         let kind = self.store.track(track).and_then(|t| t.node(node)).map(|n| n.kind.clone()).unwrap_or_default();
         let before = self.store.track(track).map(|t| analysis::of_node(t, node)).unwrap_or_default();
         match before.last() {
@@ -150,7 +165,8 @@ impl Shell {
                 self.work.settings = a.settings.clone();
                 self.work.outcome = Some(a.outcome.clone());
                 self.work.recorded = true;
-                self.note_conditions();
+                self.work.labels = a.labels.clone();
+                self.note_conditions(window, cx);
             }
             None => {
                 self.work.plugin = self.work.plugins.for_kind(&kind).first().map(|p| p.id.clone());
@@ -261,6 +277,106 @@ impl Shell {
         cx.notify();
     }
 
+    /// An empty plate to count into, the shape of the one the run was done on.
+    fn count_by_eye(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (rows, cols) = self.plate_shape();
+        let name = self
+            .work
+            .run
+            .and_then(|(t, n)| self.store.track(t).and_then(|t| t.node(n)))
+            .map_or_else(|| "Counted by eye".to_string(), |n| format!("{} · counted by eye", n.code));
+        self.work.sheets = vec![Sheet::plate(&name, rows, cols)];
+        self.work.which = 0;
+        self.work.marks.clear();
+        self.work.outcome = None;
+        self.work.recorded = false;
+        self.work.problem = None;
+        self.work.picked.clear();
+        self.start_editing(1, 1, window, cx);
+        cx.notify();
+    }
+
+    /// How many rows and columns the run's plate has, from the library's own vessels where one matches.
+    fn plate_shape(&self) -> (usize, usize) {
+        let said = self
+            .work
+            .run
+            .and_then(|(t, n)| self.store.track(t).and_then(|t| t.node(n)))
+            .map(|n| labtrack_core::condition::text(&n.fields, "plate").to_string())
+            .unwrap_or_default();
+        let wells: usize = said.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0);
+        if wells > 0
+            && let Some(v) = self.lib.vessels.iter().find(|v| v.rows * v.cols == wells && v.rows > 0)
+        {
+            return (v.rows, v.cols);
+        }
+        match wells {
+            6 => (2, 3),
+            12 => (3, 4),
+            48 => (6, 8),
+            96 => (8, 12),
+            384 => (16, 24),
+            _ => (4, 6),
+        }
+    }
+
+    /// What was typed into the well being counted.
+    pub fn write_cell(&mut self, value: &str, cx: &mut Context<Self>) {
+        let Some((row, col)) = self.work.editing else { return };
+        let which = self.work.which;
+        let Some(sheet) = self.work.sheets.get_mut(which) else { return };
+        if sheet.rows.get(row).and_then(|r| r.get(col)).map(String::as_str) == Some(value) {
+            return;
+        }
+        sheet.set(row, col, value);
+        // The plate is not the one the answer was worked out from any more.
+        self.work.outcome = None;
+        self.work.recorded = false;
+        cx.notify();
+    }
+
+    /// Put the cursor in a cell of a plate being counted.
+    fn start_editing(&mut self, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sheet) = self.work.sheet() else { return };
+        if !sheet.typed() || sheet.well_at(row, col).is_none() {
+            return;
+        }
+        let now = sheet.rows.get(row).and_then(|r| r.get(col)).cloned().unwrap_or_default();
+        self.work.editing = Some((row, col));
+        let state = self.work.cell_box.clone();
+        state.update(cx, |s, cx| s.set_value(now, window, cx));
+        let handle = gpui_kit::Focusable::focus_handle(&state, cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// Enter moves on to the next well, so that a plate is counted without the mouse.
+    fn next_cell(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some((row, col)), Some(sheet)) = (self.work.editing, self.work.sheet().cloned()) else { return };
+        let cols = sheet.rows.first().map(|r| r.len()).unwrap_or(1);
+        let (mut r, mut c) = (row, col);
+        match back {
+            false => {
+                c += 1;
+                if c >= cols {
+                    (r, c) = (r + 1, 1);
+                }
+            }
+            true => match c <= 1 {
+                true => (r, c) = (r.saturating_sub(1), cols.saturating_sub(1).max(1)),
+                false => c -= 1,
+            },
+        }
+        match sheet.well_at(r, c).is_some() {
+            true => self.start_editing(r, c, window, cx),
+            // Past the last well: the plate is counted.
+            false => {
+                self.work.editing = None;
+                cx.notify();
+            }
+        }
+    }
+
     /// Read the file named, as it is, into the table.
     fn import(&mut self, cx: &mut Context<Self>) {
         let path = value(&self.work.path, cx);
@@ -289,7 +405,7 @@ impl Shell {
     }
 
     /// Work it out, without recording anything: the numbers can be looked over first.
-    fn work_out(&mut self, cx: &mut Context<Self>) {
+    fn work_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some((track, node)), Some(sheet)) = (self.work.run, self.work.sheet().cloned()) else { return };
         let Some(plugin) = self.work.plugin(&self.work.plugins).cloned() else { return };
         let Some(run) = self.store.track(track).and_then(|t| t.node(node)) else { return };
@@ -298,7 +414,7 @@ impl Shell {
             Ok(outcome) => {
                 self.work.outcome = Some(outcome);
                 self.work.panels.clear();
-                self.note_conditions();
+                self.note_conditions(window, cx);
                 self.work.problem = None;
                 self.work.recorded = false;
             }
@@ -310,13 +426,40 @@ impl Shell {
         cx.notify();
     }
 
-    /// Every condition the charts have, each in the first graph to begin with.
-    fn note_conditions(&mut self) {
+    /// Every condition the charts have, each in the first graph to begin with, and each under its own name
+    /// until someone gives it another.
+    fn note_conditions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(out) = &self.work.outcome else { return };
         let groups: Vec<String> = out.charts.iter().flat_map(|c| c.bars.iter().map(|b| b.group.clone())).collect();
         for g in groups {
-            self.work.panels.entry(g).or_insert(0);
+            self.work.panels.entry(g.clone()).or_insert(0);
+            if !self.work.label_boxes.contains_key(&g) {
+                let shown = self.work.labels.get(&g).cloned().unwrap_or_else(|| g.clone());
+                let state = text_input(&shown, &g, window, cx);
+                let key = g.clone();
+                let watch = cx.observe(&state, move |this, s, cx| {
+                    let typed = s.read(cx).value().trim().to_string();
+                    // Empty, or back to what the condition itself says: there is no label to keep.
+                    let before = this.work.labels.get(&key).cloned();
+                    match typed.is_empty() || typed == key {
+                        true => this.work.labels.remove(&key),
+                        false => this.work.labels.insert(key.clone(), typed),
+                    };
+                    // A name is part of the record, so changing one is something to record.
+                    if before != this.work.labels.get(&key).cloned() {
+                        this.work.recorded = false;
+                    }
+                    cx.notify();
+                });
+                self.keep(watch);
+                self.work.label_boxes.insert(g, state);
+            }
         }
+    }
+
+    /// What a condition is called on the figure.
+    fn shown_as(&self, group: &str) -> String {
+        self.work.labels.get(group).cloned().unwrap_or_else(|| group.to_string())
     }
 
     /// Record it: the plate, the marks and the answer go in as one entry.
@@ -324,7 +467,12 @@ impl Shell {
         let (Some((track, node)), Some(sheet)) = (self.work.run, self.work.sheet().cloned()) else { return };
         let Some(plugin) = self.work.plugin(&self.work.plugins).cloned() else { return };
         let entry = Entry { at: chrono::Local::now().fixed_offset(), by: value(&self.initials, cx), ..Default::default() };
-        let marked = analysis::Marked { sheet, marks: self.work.marks.clone(), settings: self.work.settings.clone() };
+        let marked = analysis::Marked {
+            sheet,
+            marks: self.work.marks.clone(),
+            settings: self.work.settings.clone(),
+            labels: self.work.labels.clone(),
+        };
         match analysis::record(&mut self.store, track, entry, &plugin, node, marked) {
             Ok(outcome) => {
                 self.work.outcome = Some(outcome);
@@ -455,6 +603,13 @@ impl Shell {
                             .primary()
                             .label("Load the readings")
                             .on_click(cx.listener(|this, _, _, cx| this.import(cx))),
+                    )
+                    .child(
+                        Button::new("analysis-plate")
+                            .small()
+                            .label("Count by eye")
+                            .tooltip("An empty plate to type the counts into, the shape of the one the run was done on")
+                            .on_click(cx.listener(|this, _, window, cx| this.count_by_eye(window, cx))),
                     ),
             )
             .when_some(plugin.clone(), |d, p| {
@@ -465,7 +620,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(self.table(cx))
+                .child(self.table(window, cx))
                 .child(self.annotate(&p, &inputs, window, cx))
                 .child(self.results(window, cx)),
             _ => div().child(faint(cx).child("Load the file the instrument wrote. Every row and column of it is shown, as it came.")),
@@ -493,19 +648,28 @@ impl Shell {
     }
 
     /// The file, cell for cell. A marked cell carries its role's colour and what it was marked as.
-    fn table(&mut self, cx: &mut Context<Self>) -> Div {
+    fn table(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        // Enter in a well asks to move on; it is done here, where there is a window to put the cursor with.
+        if let Some(back) = self.work.move_next.take() {
+            self.next_cell(back, window, cx);
+        }
         let Some(sheet) = self.work.sheet().cloned() else { return div() };
         let roles = self.roles();
         let colour = |role: &str| roles.iter().find(|r| r.id == role).map(|r| look::GROUPS[r.color % look::GROUPS.len()]);
         let columns = sheet.rows.iter().map(|r| r.len()).max().unwrap_or(0);
-        let head = div().flex().gap(px(2.)).child(div().w(px(34.)).flex_none()).children((0..columns).map(|c| {
-            div()
-                .w(px(96.))
-                .flex_none()
-                .text_size(px(10.))
-                .text_color(cx.theme().muted_foreground)
-                .child(SharedString::from(Sheet::column_name(c)))
-        }));
+        // A plate counted by eye carries its own row letters and column numbers, so the table leaves its off.
+        let plate = sheet.typed();
+        let wide = if plate { 54. } else { 96. };
+        let head = div().flex().gap(px(2.)).when(!plate, |d| {
+            d.child(div().w(px(34.)).flex_none()).children((0..columns).map(|c| {
+                div()
+                    .w(px(wide))
+                    .flex_none()
+                    .text_size(px(10.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(SharedString::from(Sheet::column_name(c)))
+            }))
+        });
         let rows = sheet.rows.iter().enumerate().map(|(r, row)| {
             let cells = (0..columns).map(|c| {
                 let text = row.get(c).cloned().unwrap_or_default();
@@ -516,10 +680,20 @@ impl Shell {
                     let bits: Vec<String> = m.values.iter().map(|(k, v)| format!("{k} {v}")).collect();
                     format!("{} {}", m.role, bits.join(" "))
                 });
+                // On a plate counted by eye, the well being typed into is a box.
+                if self.work.editing == Some((r, c)) {
+                    return div()
+                        .w(px(wide))
+                        .h(px(22.))
+                        .flex_none()
+                        .child(Input::new(&self.work.cell_box).id(SharedString::from(format!("cell-{}", Sheet::cell_name(r, c)))).xsmall())
+                        .into_any_element();
+                }
+                let heading = plate && (r == 0 || c == 0);
                 div()
                     .id(SharedString::from(format!("cell-{}", Sheet::cell_name(r, c))))
                     .test_support()
-                    .w(px(96.))
+                    .w(px(wide))
                     .h(px(22.))
                     .flex_none()
                     .px_1()
@@ -531,24 +705,33 @@ impl Shell {
                         true => d.border_2().border_color(rgb(look::TEAL)),
                         false => d.border_1().border_color(rgb(0xE3E6E9)),
                     })
+                    .when(heading, |d| d.text_color(cx.theme().muted_foreground).font_weight(FontWeight::MEDIUM))
                     .child(SharedString::from(text))
                     .when_some(tip, |d, t| d.child(div().absolute().child(SharedString::from(String::new())).id(SharedString::from(t))))
-                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                         let span = e.modifiers().shift;
                         this.pick(r, c, span, cx);
+                        // A plain click on a well is where its count goes; Shift keeps to picking.
+                        match !span && this.work.sheet().is_some_and(|s| s.typed()) {
+                            true => this.start_editing(r, c, window, cx),
+                            false => this.work.editing = None,
+                        }
                     }))
+                    .into_any_element()
             });
             div()
                 .flex()
                 .gap(px(2.))
-                .child(
-                    div()
-                        .w(px(34.))
-                        .flex_none()
-                        .text_size(px(10.))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(SharedString::from((r + 1).to_string())),
-                )
+                .when(!plate, |d| {
+                    d.child(
+                        div()
+                            .w(px(34.))
+                            .flex_none()
+                            .text_size(px(10.))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(SharedString::from((r + 1).to_string())),
+                    )
+                })
                 .children(cells)
         });
         div()
@@ -721,7 +904,7 @@ impl Shell {
                             .primary()
                             .label("Work it out")
                             .disabled(self.work.marks.is_empty())
-                            .on_click(cx.listener(|this, _, _, cx| this.work_out(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.work_out(window, cx))),
                     )
                     .child(
                         Button::new("analysis-keep")
@@ -822,7 +1005,31 @@ impl Shell {
                     .rounded_md()
                     .border_1()
                     .border_color(rgb(0xD9E2EC))
-                    .child(div().text_size(px(11.)).child(SharedString::from(name)))
+                    .child(match self.work.label_boxes.get(g) {
+                        Some(state) => div()
+                            .w(px(140.))
+                            .child(Input::new(state).id(SharedString::from(format!("label-{g}"))).xsmall())
+                            .into_any_element(),
+                        None => div().text_size(px(11.)).child(SharedString::from(name)).into_any_element(),
+                    })
+                    .when(self.work.labels.contains_key(g), |d| {
+                        let back = g.clone();
+                        d.child(
+                            Button::new(SharedString::from(format!("unname-{g}")))
+                                .xsmall()
+                                .ghost()
+                                .label("↺")
+                                .tooltip(SharedString::from(format!("Back to what the condition says: {g}")))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.work.labels.remove(&back);
+                                    this.work.recorded = false;
+                                    if let Some(state) = this.work.label_boxes.get(&back).cloned() {
+                                        state.update(cx, |s, cx| s.set_value(back.clone(), window, cx));
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(
                         Button::new(SharedString::from(format!("panel-{g}")))
                             .xsmall()
@@ -864,7 +1071,7 @@ impl Shell {
         let width = self.work.width_mm;
         let mut figures: Vec<(String, labtrack_core::figure::Drawn)> = vec![];
         for c in out.charts.iter().filter(|c| c.curve.is_none()) {
-            let mut panels: Vec<(String, Vec<&labtrack_core::plugin::Bar>)> = vec![];
+            let mut panels: Vec<(String, Vec<labtrack_core::plugin::Bar>)> = vec![];
             for p in &shown {
                 let bars: Vec<&labtrack_core::plugin::Bar> =
                     c.bars.iter().filter(|b| into.get(&b.group).copied().unwrap_or(0) == *p).collect();
@@ -874,7 +1081,9 @@ impl Shell {
                 // A graph holding one condition is named for it, in place of a label under the axis.
                 let mut mine: Vec<&str> = bars.iter().map(|b| b.group.as_str()).collect();
                 mine.dedup();
-                let name = if mine.len() == 1 && shown.len() > 1 { mine[0].to_string() } else { String::new() };
+                let name = if mine.len() == 1 && shown.len() > 1 { self.shown_as(mine[0]) } else { String::new() };
+                let bars: Vec<labtrack_core::plugin::Bar> =
+                    bars.into_iter().map(|b| labtrack_core::plugin::Bar { group: self.shown_as(&b.group), ..b.clone() }).collect();
                 panels.push((name, bars));
             }
             if !panels.is_empty() {

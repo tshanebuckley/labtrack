@@ -336,7 +336,9 @@ impl Shell {
                             })),
                     )
                     .when(modules.is_empty(), |d| {
-                        d.child(faint_text("A module repository under GitHub is where analyses come from.".into()))
+                        d.child(faint_text(
+                            "A repository under GitHub, marked as a module repository, is where other modules come from.".into(),
+                        ))
                     })
                     .when_some(self.github.checked.clone(), |d, said| d.child(faint_text(said))),
             )

@@ -334,7 +334,11 @@ impl Library {
         let mut lib = Self::built_in();
         for dir in FOLDERS {
             let Ok(files) = std::fs::read_dir(folder.join(dir)) else { continue };
-            let mut files: Vec<_> = files.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "json" || e == "yaml" || e == "yml")).collect();
+            let mut files: Vec<_> = files
+                .flatten()
+                .map(|f| f.path())
+                .filter(|p| p.extension().is_some_and(|e| e == "json" || e == "yaml" || e == "yml"))
+                .collect();
             files.sort();
             for file in files {
                 let done = std::fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|t| lib.add(dir, &t));
@@ -398,9 +402,7 @@ impl Library {
         let mut problems = vec![];
         for t in &mut self.all_tracks {
             if t.steps.is_empty() && t.starts.is_none() {
-                let fits = |s: &&Sample| {
-                    !s.from.is_empty() && (s.for_tracks.is_empty() || s.for_tracks.contains(&t.id))
-                };
+                let fits = |s: &&Sample| !s.from.is_empty() && (s.for_tracks.is_empty() || s.for_tracks.contains(&t.id));
                 t.steps = self.samples.iter().filter(fits).map(|s| Step::Whole(Box::new(s.clone()))).collect();
             }
             // What it starts with is one of its steps, so that the template says all there is to it.
@@ -526,6 +528,31 @@ impl Library {
     pub fn sample_version(&self, id: &str, version: u32) -> Option<&Sample> {
         let is = |s: &&Sample| s.id == id && s.version.max(1) == version;
         self.all_tracks.iter().flat_map(|t| t.samples()).find(is).or_else(|| self.all_samples.iter().find(is))
+    }
+    /// Every version of a sample's definition.
+    pub fn versions_of(&self, id: &str) -> Vec<&Sample> {
+        self.all_samples.iter().filter(|s| s.id == id).collect()
+    }
+    /// Is only part of other conditions (an agent of a treatment).
+    pub fn is_part(&self, id: &str) -> bool {
+        self.conditions.iter().flat_map(|c| &c.fields).any(|f| f.condition.as_deref() == Some(id))
+    }
+    /// What a field of a condition (or of the lists inside it) can be chosen from; without a key, its own options.
+    pub fn options(&self, condition: &str, key: &str) -> Vec<String> {
+        fn look(lib: &Library, c: &Condition, key: &str, depth: usize) -> Vec<String> {
+            let key = if key.is_empty() { crate::condition::VALUE } else { key };
+            for f in c.fields() {
+                if f.key == key && f.kind != FieldKind::Items {
+                    return f.options.iter().map(|o| o.value.clone()).collect();
+                }
+                let child = f.condition.as_deref().filter(|_| depth < 4).and_then(|id| lib.condition(id));
+                if let Some(found) = child.map(|c| look(lib, c, key, depth + 1)).filter(|o| !o.is_empty()) {
+                    return found;
+                }
+            }
+            vec![]
+        }
+        self.condition(condition).map(|c| look(self, c, key, 0)).unwrap_or_default()
     }
     /// The versions of a graph template, the oldest first.
     pub fn versions(&self, id: &str) -> Vec<u32> {

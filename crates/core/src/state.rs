@@ -40,6 +40,19 @@ pub struct Track {
     planning: bool,
 }
 
+impl Plan {
+    /// The vessels and samples it is done to.
+    pub fn step_targets(&self) -> Vec<Uuid> {
+        match &self.step {
+            Action::Derived { nodes, .. } => nodes.iter().flat_map(|n| n.from.iter().map(|s| s.target.node)).collect(),
+            Action::Applied { targets, .. } | Action::Withdrawn { targets, .. } | Action::Discarded { targets } => {
+                targets.iter().map(|t| t.node).collect()
+            }
+            _ => vec![],
+        }
+    }
+}
+
 /// A step planned (`Action::Planned`).
 #[derive(Debug, Clone)]
 pub struct Plan {
@@ -189,7 +202,9 @@ impl Track {
     pub fn replay(events: &[Event]) -> Result<Track> {
         let mut events = events.to_vec();
         // Entries of the same minute stay in the order they were recorded (ids are made in order too).
-        events.sort_by_key(|e| (e.when(), e.recorded, e.id));
+        // A planned run starts its graph, also when it was done before the plan was typed in.
+        let planned_start = |e: &Event| matches!(e.action, Action::TrackStarted { due: Some(_), .. });
+        events.sort_by_key(|e| (!planned_start(e), e.when(), e.recorded, e.id));
         if let Some(e) = events.iter().find(|e| e.at.is_some_and(|a| a.date_naive() != e.date)) {
             refuse!("an entry is damaged: its time is not on its day ({})", e.date);
         }
@@ -223,7 +238,9 @@ impl Track {
             refuse!("the plan of {} was carried out; take back what was done instead", known[plan].date);
         }
         let mut live = events.iter().filter(|e| !voided.contains_key(&e.id) && !matches!(e.action, Action::Voided { .. }));
-        let Some((first, Action::TrackStarted { kind, name, day, counted, about, template, due, nodes })) = live.next().map(|e| (e, &e.action)) else {
+        let Some((first, Action::TrackStarted { kind, name, day, counted, about, template, due, nodes })) =
+            live.next().map(|e| (e, &e.action))
+        else {
             refuse!("nothing can be dated before the start of its tracking graph");
         };
         let mut track = Track {
@@ -268,8 +285,8 @@ impl Track {
             track.apply(e).map_err(|x| Error::Rule(format!("{}: {x}", e.when())))?;
         }
         track.voided = voided;
-        track.look_ahead();
         track.events = events;
+        track.look_ahead();
         Ok(track)
     }
 
@@ -281,7 +298,9 @@ impl Track {
         let mut ahead = self.clone();
         let mut plans = std::mem::take(&mut ahead.plans);
         ahead.planning = true;
-        plans.sort_by_key(|p| (p.due, p.event));
+        // To the minute, as they are typed; those of the same minute as they were planned.
+        let minute = |p: &Plan| (p.due.date, p.due.at.map(|a| a.timestamp().div_euclid(60)));
+        plans.sort_by_key(|p| (minute(p), p.event));
         for p in &mut plans {
             let event = Event {
                 id: p.event,
@@ -367,6 +386,13 @@ impl Track {
         let fixed = self.fixation(id)?;
         text(&fixed.fields, "collected").parse().ok().or(Some(fixed.created.date))
     }
+    /// When it left culture: was fixed, or lysed or frozen. What is made of a sample later (cDNA of a lysate) is as old as the sample.
+    pub fn left_culture(&self, id: Uuid) -> Option<When> {
+        let from_vessel = |n: &&Node| {
+            n.class == Class::Sample && n.from.iter().any(|s| self.node(s.target.node).is_some_and(|p| p.class == Class::Vessel))
+        };
+        self.fixation(id).or_else(|| self.lineage(id).into_iter().find(from_vessel)).map(|n| n.created)
+    }
     /// The entries about a node (or one of its wells), voided ones too.
     pub fn history(&self, id: Uuid) -> Vec<&Event> {
         let about = |e: &&Event| self.concerns(e).contains(&id);
@@ -389,7 +415,9 @@ impl Track {
             Action::Counted { target, .. } => vec![target.node],
             Action::Stored { nodes, .. } => nodes.clone(),
             Action::Planned { step, .. } => self.concerned(step),
-            Action::Completed | Action::Reopened | Action::Done { .. } | Action::Retemplated { .. } => self.nodes.iter().filter(|n| n.from.is_empty()).map(|n| n.id).collect(),
+            Action::Completed | Action::Reopened | Action::Done { .. } | Action::Retemplated { .. } => {
+                self.nodes.iter().filter(|n| n.from.is_empty()).map(|n| n.id).collect()
+            }
             Action::Voided { .. } => vec![],
         }
     }
@@ -526,7 +554,12 @@ impl Track {
             Action::Withdrawn { applied, targets } => {
                 for t in targets {
                     let name = self.code(t);
-                    match self.active(t)?.exposures.iter_mut().find(|x| (x.event == *applied || x.plan == Some(*applied)) && x.until.is_none()) {
+                    match self
+                        .active(t)?
+                        .exposures
+                        .iter_mut()
+                        .find(|x| (x.event == *applied || x.plan == Some(*applied)) && x.until.is_none())
+                    {
                         Some(x) => x.until = Some(when),
                         None => refuse!("{name} is not under that condition at that time"),
                     }

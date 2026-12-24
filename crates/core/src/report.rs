@@ -42,6 +42,9 @@ pub fn row(t: &Track, n: &Node) -> Row {
     let collected = t.collected(n.id);
     let mut conditions: Vec<String> = t.about.values().map(|a| a.text.clone()).collect();
     conditions.push(in_short(&n.exposures()));
+    if !n.inputs.is_empty() {
+        conditions.push(format!("{}: {} samples", t.name, n.inputs.len()));
+    }
     let stains = n.stains();
     Row {
         track: t.id,
@@ -51,7 +54,7 @@ pub fn row(t: &Track, n: &Node) -> Row {
         kind: n.kind.clone(),
         kind_name: n.kind_name.clone(),
         track_name: t.name.clone(),
-        age: t.age(collected.unwrap_or(n.created.date)),
+        age: t.age(collected.or(t.left_culture(n.id).map(|w| w.date)).unwrap_or(n.created.date)),
         collected,
         fixed,
         made: n.created,
@@ -62,7 +65,7 @@ pub fn row(t: &Track, n: &Node) -> Row {
         place: n.place.clone().unwrap_or_default(),
         stained: stains.iter().map(|s| s.from).max(),
         stains: stains.iter().map(|s| s.detail.as_str()).collect::<Vec<_>>().join("; "),
-        from: n.from.iter().map(|s| t.code(&s.target)).collect::<Vec<_>>().join(", "),
+        from: n.from.iter().map(|s| t.code(&s.target)).chain(n.inputs.iter().map(|l| l.code.clone())).collect::<Vec<_>>().join(", "),
         active: n.active(),
     }
 }
@@ -81,9 +84,9 @@ pub fn is_about(t: &Track, words: &[&str]) -> bool {
     words.iter().all(|w| text.contains(w))
 }
 
-/// Every sample of these graphs, the latest first.
+/// Every sample of these graphs, the latest first; not what is only planned.
 pub fn rows(tracks: &[Track]) -> Vec<Row> {
-    let samples = tracks.iter().flat_map(|t| t.nodes.iter().filter(|n| n.class == Class::Sample).map(move |n| row(t, n)));
+    let samples = tracks.iter().flat_map(|t| t.nodes.iter().filter(|n| n.class == Class::Sample && !n.planned).map(move |n| row(t, n)));
     let mut rows: Vec<Row> = samples.collect();
     rows.sort_by(|a, b| (b.made, &b.code).cmp(&(a.made, &a.code)));
     rows
@@ -241,8 +244,9 @@ pub fn says(t: &Track, e: &crate::event::Event) -> String {
         out.join(", ")
     };
     match &e.action {
-        Action::TrackStarted { nodes, .. } => {
-            format!("Started with {}", nodes.iter().map(|n| format!("{} ({})", n.code, n.kind_name)).collect::<Vec<_>>().join(", "))
+        Action::TrackStarted { nodes, due, .. } => {
+            let how = due.map_or("Started with".to_string(), |d| format!("Planned for {}:", When::from(d)));
+            format!("{how} {}", nodes.iter().map(|n| format!("{} ({})", n.code, n.kind_name)).collect::<Vec<_>>().join(", "))
         }
         Action::Derived { nodes, used_up } => {
             let mut sources: Vec<Target> = nodes.iter().flat_map(|n| n.from.iter().map(|s| s.target.clone())).collect();
@@ -264,6 +268,10 @@ pub fn says(t: &Track, e: &crate::event::Event) -> String {
         Action::Withdrawn { applied, targets } => {
             let what = t.events.iter().find(|x| x.id == *applied).map(|x| match &x.action {
                 Action::Applied { detail, .. } => detail.clone(),
+                Action::Planned { step, .. } => match &**step {
+                    Action::Applied { detail, .. } => detail.clone(),
+                    _ => String::new(),
+                },
                 _ => String::new(),
             });
             format!("Withdrawn: {} from {}", what.unwrap_or_default(), places(targets))

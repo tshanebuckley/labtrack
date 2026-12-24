@@ -11,9 +11,7 @@ use gpui_kit::component::{
     scroll::ScrollableElement,
 };
 use gpui_kit::*;
-use labtrack_core::library::Library;
 use labtrack_core::store::Bundle;
-use std::rc::Rc;
 use uuid::Uuid;
 
 impl Shell {
@@ -43,7 +41,8 @@ impl Shell {
                 let read = std::fs::read_to_string(&path)
                     .map_err(labtrack_core::Error::from)
                     .and_then(|t| Ok(serde_json::from_str::<Bundle>(&t)?));
-                match read.and_then(|b| this.store.bring_in(b)) {
+                let done = read.and_then(|b| this.store.bring_in(b)).and_then(|n| this.reload_library().map(|_| n));
+                match done {
                     Ok(0) => this.say("Everything in that file is here already", window, cx),
                     Ok(n) => this.say(format!("Brought in {n} entries"), window, cx),
                     Err(e) => this.warn(format!("Nothing was brought in: {e}"), window, cx),
@@ -138,19 +137,22 @@ impl Shell {
                     )
                     .child(
                         part("Library: what can be tracked and recorded")
+                            .child(line("Graph templates", lib.tracks.iter().map(|t| format!("{} (version {})", t.name, t.version)).collect::<Vec<_>>().join(", ")))
                             .child(line("Conditions", names(lib.applicable().into_iter().map(|c| &c.name).collect())))
                             .child(line("Vessels", names(lib.vessels.iter().map(|v| &v.name).collect())))
                             .child(line("Samples", names(lib.samples.iter().map(|s| &s.name).collect())))
                             .children(problems)
-                            .child(faint(cx).child("Add or change them with JSON files in the library folder (README.txt there says how). LabelForge's condition files work as they are."))
+                            .child(faint(cx).child("Add or change them with files in the library folder (README.txt there says how): YAML for graph templates, vessels and samples, JSON for conditions. LabelForge's condition files work as they are."))
                             .child(
                                 div().flex().gap_2()
                                     .child(Button::new("open-library").small().outline().label("Open the library folder").on_click(cx.listener({
                                         let library = library.clone();
                                         move |_, _, _, cx| cx.open_with_system(&library)
                                     })))
-                                    .child(Button::new("reload-library").small().outline().label("Reload the library").on_click(cx.listener(move |this, _, window, cx| {
-                                        this.lib = Rc::new(Library::load(&library));
+                                    .child(Button::new("reload-library").small().outline().label("Reload the library").on_click(cx.listener(|this, _, window, cx| {
+                                        if let Err(e) = this.reload_library() {
+                                            return this.warn(e.to_string(), window, cx);
+                                        }
                                         match this.lib.problems.len() {
                                             0 => this.say("Library reloaded", window, cx),
                                             n => this.warn(format!("Library reloaded; {n} to put right"), window, cx),

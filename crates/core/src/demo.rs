@@ -153,7 +153,11 @@ pub fn fill(store: &mut Store, lib: &Library) -> Result<()> {
     take(store, lib, c, on(1, "SB", ""), vials)?;
 
     // cDNA from the lysates, one of the organoids too, and a qPCR run with both studies in it.
-    let rna = Take { count: Some(1), place: put("FRZ-1", "Lysates 7", ""), ..Take { sample: "rna_lysate".into(), from: one(3), ..Default::default() } };
+    let rna = Take {
+        count: Some(1),
+        place: put("FRZ-1", "Lysates 7", ""),
+        ..Take { sample: "rna_lysate".into(), from: one(3), ..Default::default() }
+    };
     let rna = take(store, lib, t, on(3, "LD", ""), rna)?;
     let lysates: Vec<Target> = match store.track(c) {
         Some(c) => c.nodes.iter().filter(|n| n.kind == "rna_lysate").map(|n| Target::node(n.id)).collect(),

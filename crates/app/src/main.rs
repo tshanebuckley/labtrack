@@ -14,6 +14,7 @@ mod labels;
 mod look;
 mod plates;
 mod samples;
+mod search;
 mod settings;
 mod sheet;
 mod shell;
@@ -49,6 +50,7 @@ fn open(folder: &Path, demo: bool) -> labtrack_core::Result<(Store, Library)> {
     Library::prepare(&folder.join("library"))?;
     let mut lib = Library::load(&folder.join("library"));
     let mut store = Store::open(&folder.join("labtrack.db"))?;
+    store.settle(&mut lib)?;
     if demo && store.tracks().is_empty() {
         for unit in demo::units() {
             lib.save_unit(&folder.join("library"), unit)?;

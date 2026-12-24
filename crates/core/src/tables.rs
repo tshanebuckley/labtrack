@@ -208,10 +208,23 @@ pub fn write(db: &Connection, t: &Track, templates: &[TrackKind]) -> Result<()> 
 
     db.execute(
         "INSERT INTO graphs VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![id, t.kind, t.template, t.name, t.started.to_string(), t.by, t.completed.map(|w| w.date.to_string()), t.events.len(), last(t)],
+        params![
+            id,
+            t.kind,
+            t.template,
+            t.name,
+            t.started.to_string(),
+            t.by,
+            t.completed.map(|w| w.date.to_string()),
+            t.events.len(),
+            last(t)
+        ],
     )?;
     for (condition, a) in &t.about {
-        db.execute("INSERT INTO about VALUES (?1, ?2, ?3, ?4, ?5)", params![id, condition, a.name, a.text, serde_json::to_string(&a.record)?])?;
+        db.execute(
+            "INSERT INTO about VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, condition, a.name, a.text, serde_json::to_string(&a.record)?],
+        )?;
     }
     for n in &t.nodes {
         node(db, t, n, templates)?;

@@ -5,8 +5,8 @@
 use crate::store::Store;
 use crate::{Result, error::refuse};
 use chrono::NaiveDate;
-use rusqlite::types::Value as Sql;
 use rusqlite::params_from_iter;
+use rusqlite::types::Value as Sql;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -155,10 +155,9 @@ fn compare(column: &str, op: Op, value: &str) -> (String, Vec<Sql>) {
     match (op, number) {
         (Op::Contains, _) => (format!("{column} LIKE ? ESCAPE '\\'"), vec![word(anywhere(value))]),
         (Op::Is, None) => (format!("{column} = ? COLLATE NOCASE"), vec![word(value)]),
-        (Op::Is, Some(n)) => (
-            format!("({column} = ? COLLATE NOCASE OR ({is_number} AND CAST({column} AS REAL) = ?))"),
-            vec![word(value), Sql::Real(n)],
-        ),
+        (Op::Is, Some(n)) => {
+            (format!("({column} = ? COLLATE NOCASE OR ({is_number} AND CAST({column} AS REAL) = ?))"), vec![word(value), Sql::Real(n)])
+        }
         (Op::AtLeast, Some(n)) => (format!("({is_number} AND CAST({column} AS REAL) >= ?)"), vec![Sql::Real(n)]),
         (Op::AtMost, Some(n)) => (format!("({is_number} AND CAST({column} AS REAL) <= ?)"), vec![Sql::Real(n)]),
         // (Dates: 2026-01-31.)
@@ -205,6 +204,11 @@ fn codes(text: &str) -> Result<Asked> {
         out.and("(n.code LIKE ? ESCAPE '\\' OR n.label LIKE ? ESCAPE '\\')", [word(format!("{}-%", plain(&one))), word(anywhere(&one))]);
     }
     Ok(out)
+}
+
+/// Whether what is typed can be read.
+pub fn check(f: &Filter) -> Result<()> {
+    codes(&f.codes).map(drop)
 }
 
 /// What was found, the latest first.

@@ -3,7 +3,7 @@
 
 use crate::look::{self, faint};
 use crate::sheet::{Ask, region_letter};
-use crate::shell::Shell;
+use crate::shell::{Shell, Stains};
 #[allow(unused_imports)]
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{
@@ -15,37 +15,64 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use labtrack_core::condition::text;
+use labtrack_core::event::Action;
 use labtrack_core::report::{self, row, stain_regions};
-use labtrack_core::state::{Node, Track};
+use labtrack_core::state::{Node, Plan, Track};
 use uuid::Uuid;
 
 impl Shell {
     /// Slides and coverslips in use, stained or not, the latest first.
     fn to_stain(&self, stained: bool) -> Vec<(&Track, &Node)> {
-        let fits =
-            |n: &&Node| n.active() && self.lib.sample(&n.kind).is_some_and(|s| s.stain.is_some()) && n.stains().is_empty() != stained;
-        let mut all: Vec<_> = self.active().flat_map(|t| t.nodes.iter().filter(fits).map(move |n| (t, n))).collect();
+        let fits = |t: &Track, n: &Node| {
+            n.active()
+                && self.lib.sample(&n.kind).is_some_and(|s| s.stain.is_some())
+                && n.stains().is_empty() != stained
+                && (stained || t.ahead().node(n.id).is_none_or(|a| a.stains().is_empty()))
+        };
+        let mut all: Vec<_> = self.active().flat_map(|t| t.nodes.iter().filter(move |n| fits(t, n)).map(move |n| (t, n))).collect();
         all.sort_by(|a, b| (b.1.created, &a.1.code).cmp(&(a.1.created, &b.1.code)));
         all
     }
 
+    /// Stainings planned: the plan, and the slides as they will be.
+    fn planned_stains(&self) -> Vec<(&Track, &Plan, Vec<&Node>)> {
+        let of = |t: &'_ Track, p: &Plan| -> Vec<Uuid> {
+            match &p.step {
+                Action::Applied { stain: true, targets, .. } => {
+                    targets.iter().map(|x| x.node).filter(|n| t.node_or_planned(*n).is_some()).collect()
+                }
+                _ => vec![],
+            }
+        };
+        let mut all: Vec<_> = self
+            .active()
+            .flat_map(|t| t.plans.iter().map(move |p| (t, p)))
+            .map(|(t, p)| (t, p, of(t, p).into_iter().filter_map(|n| t.ahead().node(n)).collect::<Vec<_>>()))
+            .filter(|(_, _, n)| !n.is_empty())
+            .collect();
+        all.sort_by_key(|(_, p, _)| p.due);
+        all
+    }
+
     pub fn staining(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let all = self.to_stain(self.stained);
+        let all = if self.stains == Stains::Planned { vec![] } else { self.to_stain(self.stains == Stains::Done) };
         let ids: Vec<(Uuid, Uuid)> = all.iter().map(|(t, n)| (t.id, n.id)).collect();
         let ticked: Vec<(Uuid, Uuid)> = ids.iter().copied().filter(|(_, n)| self.ticked.contains(n)).collect();
         let counts = (self.to_stain(false).len(), self.to_stain(true).len());
-        let tab = |id: &'static str, name: String, stained: bool| {
-            Button::new(id).small().label(name).selected(self.stained == stained).on_click(cx.listener(move |this, _, _, cx| {
-                this.stained = stained;
+        let tab = |id: &'static str, name: String, which: Stains| {
+            Button::new(id).small().label(name).selected(self.stains == which).on_click(cx.listener(move |this, _, _, cx| {
+                this.stains = which;
                 this.ticked.clear();
                 cx.notify();
             }))
         };
-        let tabs = div().flex().gap_2().child(tab("to-stain", format!("To stain ({})", counts.0), false)).child(tab(
-            "stained",
-            format!("Stained ({})", counts.1),
-            true,
-        ));
+        let plans = self.planned_stains();
+        let tabs = div()
+            .flex()
+            .gap_2()
+            .child(tab("to-stain", format!("To stain ({})", counts.0), Stains::ToDo))
+            .child(tab("stains-planned", format!("Planned ({})", plans.iter().map(|p| p.2.len()).sum::<usize>()), Stains::Planned))
+            .child(tab("stained", format!("Stained ({})", counts.1), Stains::Done));
         let none = ticked.is_empty();
         let to_label = ticked.clone();
         let label = Button::new("labels")
@@ -54,7 +81,7 @@ impl Shell {
             .label(if none { "Labels".into() } else { format!("Labels ({})", ticked.len()) })
             .disabled(none)
             .on_click(cx.listener(move |this, _, window, cx| this.labels(&to_label, window, cx)));
-        let act = match self.stained {
+        let act = match self.stains != Stains::ToDo {
             false => {
                 let label = if none { "Stain…".into() } else { format!("Stain {}…", ticked.len()) };
                 Button::new("stain-ticked")
@@ -81,8 +108,34 @@ impl Shell {
         };
         let everything = !ids.is_empty() && ids.iter().all(|(_, n)| self.ticked.contains(n));
         let every: Vec<Uuid> = ids.iter().map(|i| i.1).collect();
-        let cards: Vec<Div> = all.iter().map(|(t, n)| self.slide_card(t, n, cx)).collect();
-        let hint = match (self.stained, cards.is_empty()) {
+        let mut cards: Vec<Div> = all.iter().map(|(t, n)| self.slide_card(t, n, cx)).collect();
+        let on_plans = self.stains == Stains::Planned;
+        if on_plans {
+            cards = plans
+                .iter()
+                .map(|(t, p, slides)| {
+                    let head = [format!("Planned for {}", p.due), t.name.clone(), p.note.clone()];
+                    let head = head.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .child(div().flex_1().min_w_0().text_sm().font_semibold().child(head))
+                                .child(self.plan_buttons(p.event, cx)),
+                        )
+                        .when_some(p.problem.clone(), |d, e| d.child(div().text_sm().text_color(rgb(0x9B1C1C)).child(e)))
+                        .children(slides.iter().map(|n| self.slide_card(t.ahead(), n, cx)))
+                })
+                .collect();
+        }
+        let hint = match (self.stains == Stains::Done, cards.is_empty()) {
+            (false, true) if on_plans => "No staining is planned. Tick slides under To stain, press Stain… and choose Planned.",
+            (false, false) if on_plans => "The sheets to stain by. Record one as done when it is: change there what was done otherwise.",
             (false, true) => "Nothing to stain. Slides show up here when a block is sectioned; coverslips when they are taken from a well.",
             (false, false) => "Tick the slides stained alike and fill in one sheet for all of them.",
             (true, true) => "Nothing stained in the active studies yet.",
@@ -108,10 +161,9 @@ impl Shell {
                             .items_center()
                             .gap_3()
                             .child(div().flex_1().text_xl().font_semibold().child("Staining"))
-                            .child(label)
-                            .child(act),
+                            .when(!on_plans, |d| d.child(label).child(act)),
                     )
-                    .child(div().flex().items_center().gap_4().child(tabs).when(!cards.is_empty(), |d| {
+                    .child(div().flex().items_center().gap_4().child(tabs).when(!cards.is_empty() && !on_plans, |d| {
                         d.child(Checkbox::new("tick-all").label("All").checked(everything).on_click(cx.listener(
                             move |this, on: &bool, _, cx| {
                                 this.ticked = if *on { every.iter().copied().collect() } else { Default::default() };
@@ -205,19 +257,21 @@ impl Shell {
             .flex()
             .gap_3()
             .items_start()
-            .child(
-                Checkbox::new(SharedString::from(format!("tick-{}", n.code)))
-                    .checked(self.ticked.contains(&id))
-                    .accessibility_label(n.code.clone())
-                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                        if *on {
-                            this.ticked.insert(id);
-                        } else {
-                            this.ticked.remove(&id);
-                        }
-                        cx.notify();
-                    })),
-            )
+            .when(!n.stains().iter().any(|x| x.planned), |d| {
+                d.child(
+                    Checkbox::new(SharedString::from(format!("tick-{}", n.code)))
+                        .checked(self.ticked.contains(&id))
+                        .accessibility_label(n.code.clone())
+                        .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                            if *on {
+                                this.ticked.insert(id);
+                            } else {
+                                this.ticked.remove(&id);
+                            }
+                            cx.notify();
+                        })),
+                )
+            })
             .child(
                 div()
                     .id(SharedString::from(format!("slide-{id}")))
@@ -229,6 +283,7 @@ impl Shell {
                     .rounded_lg()
                     .border_1()
                     .cursor_pointer()
+                    .when(n.stains().iter().any(|x| x.planned), |d| d.border_dashed())
                     .border_color(if on { rgb(look::TEAL).into() } else { border })
                     .on_click(cx.listener(move |this, _, _, cx| this.select(track, Some(id), cx)))
                     .child(

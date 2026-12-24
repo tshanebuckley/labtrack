@@ -20,7 +20,11 @@ fn main() -> labtrack_core::Result<()> {
     let s = Store::open(&path)?;
     println!("open: {:?}", t.elapsed());
     let part = |k: &str, op, v: &str| Part { key: k.into(), op, value: v.into() };
-    let hsv = Having { condition: "virus_infection".into(), parts: vec![part("strain", Op::Is, "KOS"), part("moi", Op::Is, "0.1")], ..Default::default() };
+    let hsv = Having {
+        condition: "virus_infection".into(),
+        parts: vec![part("strain", Op::Is, "KOS"), part("moi", Op::Is, "0.1")],
+        ..Default::default()
+    };
     for f in [all.clone(), Filter { conditions: vec![hsv], ..all.clone() }, Filter { words: "acyclovir sox2".into(), ..all }] {
         let t = Instant::now();
         let found = find(&s, &f)?;

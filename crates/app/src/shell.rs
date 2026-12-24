@@ -4,6 +4,7 @@
 
 use crate::form::{text_input, value};
 use crate::look::{self, faint};
+use crate::search::{GraphFilter, Search};
 use chrono::NaiveDate;
 #[allow(unused_imports)]
 use gpui_kit::component::StyledExt as _;
@@ -27,15 +28,25 @@ pub enum Screen {
     Plates,
     Samples,
     Staining,
+    Search,
     Settings,
 }
-const SCREENS: [(Screen, &str, &str); 5] = [
+const SCREENS: [(Screen, &str, &str); 6] = [
     (Screen::Tracking, "nav-tracking", "Tracking"),
     (Screen::Plates, "nav-plates", "Plates"),
     (Screen::Samples, "nav-samples", "Fixed & samples"),
     (Screen::Staining, "nav-staining", "Staining"),
+    (Screen::Search, "nav-search", "Search"),
     (Screen::Settings, "nav-settings", "Settings"),
 ];
+
+/// The staining screen's three lists.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stains {
+    ToDo,
+    Planned,
+    Done,
+}
 
 /// Which studies are shown.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -68,12 +79,17 @@ pub struct Shell {
     /// Tracking and Samples: active studies, or completed ones.
     pub studies: Studies,
     pub find_track: Entity<InputState>,
+    /// The graph type shown in the list (none: all).
+    pub graph_kind: Option<String>,
+    /// What is looked for in the graph, and on the Search screen.
+    pub filter: GraphFilter,
+    pub search: Search,
     pub find_sample: Entity<InputState>,
     /// Samples screen: the kind shown (none: all), and whether those used up are.
     pub kind: Option<String>,
     pub gone: bool,
-    /// Staining screen: the stained ones, not those to stain. `ticked`: there and on the samples screen.
-    pub stained: bool,
+    /// Staining screen: which list. `ticked`: there and on the samples screen.
+    pub stains: Stains,
     pub ticked: BTreeSet<Uuid>,
     /// Groups of like samples opened in the graph: what they came from, their kind and day.
     pub opened: HashSet<(Uuid, String, NaiveDate)>,
@@ -87,7 +103,8 @@ impl Shell {
         let initials = text_input(&store.get("initials").unwrap_or_default(), "e.g. SB", window, cx);
         let find_track = text_input("", "Find", window, cx);
         let find_sample = text_input("", "Find a code, condition, place…", window, cx);
-        let subscriptions = vec![
+        let (filter, search) = (GraphFilter::new(window, cx), Search::new(window, cx));
+        let mut subscriptions = vec![
             cx.observe(&initials, |this, state, cx| {
                 let now = value(&state, cx);
                 if this.store.get("initials").unwrap_or_default() != now {
@@ -97,6 +114,8 @@ impl Shell {
             cx.observe(&find_track, |_, _, cx| cx.notify()),
             cx.observe(&find_sample, |_, _, cx| cx.notify()),
         ];
+        subscriptions.extend(filter.watch(cx));
+        subscriptions.extend(search.watch(cx));
         let first = store.tracks().iter().find(|t| t.completed.is_none());
         let track = first.map(|t| t.id);
         let node = first.and_then(|t| t.nodes.first()).map(|n| n.id);
@@ -111,10 +130,13 @@ impl Shell {
             initials,
             studies: Studies::Active,
             find_track,
+            graph_kind: None,
+            filter,
+            search,
             find_sample,
             kind: None,
             gone: false,
-            stained: false,
+            stains: Stains::ToDo,
             ticked: BTreeSet::new(),
             opened: HashSet::new(),
             all_history: false,
@@ -162,13 +184,34 @@ impl Shell {
 
     pub fn show_studies(&mut self, which: Studies, cx: &mut Context<Self>) {
         self.studies = which;
-        if self.screen == Screen::Tracking && !self.selected().is_some_and(|(t, _)| which.has(t.completed.is_some())) {
-            let first = self.store.tracks().iter().find(|t| which.has(t.completed.is_some()));
+        self.keep_in_list(cx);
+        cx.notify();
+    }
+
+    pub fn show_graph_kind(&mut self, kind: Option<String>, cx: &mut Context<Self>) {
+        self.graph_kind = kind;
+        self.keep_in_list(cx);
+        cx.notify();
+    }
+    /// A new graph: if the list doesn't show its type, show all.
+    pub fn show_kind(&mut self, track: Uuid) {
+        if self.store.track(track).is_some_and(|t| self.graph_kind.as_ref().is_some_and(|k| *k != t.kind)) {
+            self.graph_kind = None;
+        }
+        self.after_status(track);
+    }
+    fn listed(&self, t: &Track) -> bool {
+        self.studies.has(t.completed.is_some()) && self.graph_kind.as_ref().is_none_or(|k| *k == t.kind)
+    }
+
+    /// The graph shown is one of the list's.
+    fn keep_in_list(&mut self, cx: &mut Context<Self>) {
+        if self.screen == Screen::Tracking && !self.selected().is_some_and(|(t, _)| self.listed(t)) {
+            let first = self.store.tracks().iter().find(|t| self.listed(t));
             if let Some((t, n)) = first.map(|t| (t.id, t.nodes.first().map(|n| n.id))) {
                 self.select(t, n, cx);
             }
         }
-        cx.notify();
     }
 
     /// Active, Completed (and All), to choose which studies a screen shows.
@@ -186,12 +229,25 @@ impl Shell {
         }))
     }
 
+    /// What is selected. Something planned comes with its graph as it will be then.
     pub fn selected(&self) -> Option<(&Track, &Node)> {
         let t = self.store.track(self.track?)?;
-        Some((t, t.node(self.node?)?))
+        let id = self.node?;
+        t.node(id).map(|n| (t, n)).or_else(|| Some((t.ahead(), t.ahead().node(id)?)))
+    }
+
+    /// Read the lab's library again, with the templates its graphs were started with.
+    pub fn reload_library(&mut self) -> labtrack_core::Result<()> {
+        let mut lib = Library::load(&self.folder.join("library"));
+        self.store.settle(&mut lib)?;
+        self.lib = Rc::new(lib);
+        Ok(())
     }
 
     pub fn select(&mut self, track: Uuid, node: Option<Uuid>, cx: &mut Context<Self>) {
+        if self.track != Some(track) {
+            self.filter.conditions.clear();
+        }
         if self.node != node {
             self.wells.clear();
             self.all_history = false;
@@ -277,6 +333,7 @@ impl Render for Shell {
             Screen::Plates => self.plates(window, cx),
             Screen::Samples => self.samples(cx),
             Screen::Staining => self.staining(window, cx),
+            Screen::Search => self.search_screen(cx),
             Screen::Settings => self.settings(cx),
         };
         div()

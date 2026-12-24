@@ -213,7 +213,8 @@ impl Store {
         if why.trim().is_empty() {
             refuse!("Say why (it is kept with the entry)");
         }
-        let draft = Draft { track, at: Local::now().fixed_offset(), by: by.into(), note: why.into(), plan: None, action: Action::Voided { event } };
+        let draft =
+            Draft { track, at: Local::now().fixed_offset(), by: by.into(), note: why.into(), plan: None, action: Action::Voided { event } };
         self.record(draft)
             .map_err(|e| crate::Error::Rule(format!("It can't be taken back: {e}. If later entries depend on it, take those back first.")))
     }

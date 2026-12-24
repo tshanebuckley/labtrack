@@ -552,6 +552,10 @@ fn one_run_has_cdna_of_several_studies() {
     };
     let c1 = take(&mut s, &lib, a, on(4), cdna(one, false)).unwrap()[0];
     let c2 = take(&mut s, &lib, b, on(4), cdna(two, true)).unwrap()[0];
+    // As old, and as long infected, as when it was lysed: not when the cDNA was made.
+    let g = s.track(b).unwrap();
+    assert_eq!(report::row(g, g.node(c2).unwrap()).age, Some(75));
+    assert_eq!(share::labels(&[(g, g.node(c2).unwrap())], &lib).unwrap().items[0].age_days, Some(75));
     // One lysate can be used again; the other was marked as used up.
     assert!(s.track(a).unwrap().node(one).unwrap().active() && !s.track(b).unwrap().node(two).unwrap().active());
     let later = take(&mut s, &lib, a, planned(1), cdna(one, false)).unwrap()[0];
@@ -587,8 +591,7 @@ fn a_graph_keeps_its_template_until_it_is_moved() {
     make::retemplate(&mut s, &lib, t, on(9), 1).unwrap();
     let rna = Take { sample: "rna_lysate".into(), from: vec![Target::well(plate, "A1")], place: put("FRZ-1", "R"), ..Default::default() };
     let rna = take(&mut s, &lib, t, on(5), rna).unwrap()[0];
-    let cdna =
-        Take { sample: "cdna".into(), from: vec![Target::node(rna)], copies: 1, place: put("FRZ-1", "C"), ..Default::default() };
+    let cdna = Take { sample: "cdna".into(), from: vec![Target::node(rna)], copies: 1, place: put("FRZ-1", "C"), ..Default::default() };
     assert!(take(&mut s, &lib, t, on(4), cdna.clone()).is_err());
     make::retemplate(&mut s, &lib, t, on(4), 2).unwrap();
     take(&mut s, &lib, t, on(3), cdna).unwrap();
@@ -615,7 +618,10 @@ fn everything_can_be_searched() {
     // By a condition's fields, together: the strain and the dose of the same infection.
     let kos = having("virus_infection", &[("strain", Op::Is, "kos"), ("moi", Op::Is, "0.10")]);
     assert_eq!(n(Filter { conditions: vec![kos.clone()], ..of(&["slide"]) }), "3 × Slide");
-    assert_eq!(n(Filter { conditions: vec![having("virus_infection", &[("moi", Op::AtLeast, "0.2")])], ..of(&["sample"]) }), "1 × Fixed organoids");
+    assert_eq!(
+        n(Filter { conditions: vec![having("virus_infection", &[("moi", Op::AtLeast, "0.2")])], ..of(&["sample"]) }),
+        "1 × Fixed organoids"
+    );
     // Two conditions, and one inside a list (a drug's agents, a panel's stains).
     let drug = having("treatment", &[("name", Op::Contains, "acyclo")]);
     let line = having("cell_line", &[("", Op::Is, "KOLF2.1J")]);

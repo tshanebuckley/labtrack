@@ -2,6 +2,7 @@
 
 use crate::form::value;
 use crate::look::{self, faint};
+use crate::sheet::Ask;
 use crate::shell::Shell;
 #[allow(unused_imports)]
 use gpui_kit::component::StyledExt as _;
@@ -37,20 +38,28 @@ impl Shell {
         report::rows(self.store.tracks()).into_iter().filter(fits).collect()
     }
 
-    pub fn samples(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let rows = Rc::new(self.sample_rows(cx));
-        let choice = |id: Option<String>, name: String| {
-            let on = self.kind == id;
-            let button =
-                Button::new(SharedString::from(format!("kind-{}", id.as_deref().unwrap_or("all")))).small().label(name).selected(on);
-            button.on_click(cx.listener(move |this, _, _, cx| {
-                this.kind = id.clone();
-                cx.notify();
-            }))
-        };
-        let kinds =
-            std::iter::once(choice(None, "All".into())).chain(self.lib.samples.iter().map(|s| choice(Some(s.id.clone()), s.name.clone())));
-        let kinds: Vec<Button> = kinds.collect();
+    /// A new run with the ticked samples, where all of them can go into one.
+    pub fn run_button(&self, rows: &[Row], cx: &Context<Self>) -> Option<Button> {
+        let ticked: Vec<&Row> = rows.iter().filter(|r| r.active && self.ticked.contains(&r.node)).collect();
+        let kind = self.lib.tracks.iter().find(|k| !ticked.is_empty() && ticked.iter().all(|r| k.inputs.contains(&r.kind)))?;
+        let (id, nodes) = (kind.id.clone(), ticked.iter().map(|r| r.node).collect::<Vec<_>>());
+        let label = format!("New {} run ({})", kind.name, nodes.len());
+        Some(
+            Button::new("run-ticked")
+                .small()
+                .outline()
+                .label(label)
+                .on_click(cx.listener(move |this, _, window, cx| this.ask(Ask::Run(id.clone(), nodes.clone()), window, cx))),
+        )
+    }
+
+    /// A table of samples (and vessels), with boxes to tick those that can have a label; and what is ticked.
+    pub fn sample_table(
+        &self,
+        id: &'static str,
+        rows: Rc<Vec<Row>>,
+        cx: &mut Context<Self>,
+    ) -> (Div, AnyElement, Vec<(uuid::Uuid, uuid::Uuid)>) {
         let sized = |i: usize| {
             let w = COLUMNS[i].1;
             let d = div().px_2().min_w_0();
@@ -80,7 +89,7 @@ impl Shell {
         let shown = rows.clone();
         let me = cx.entity();
         let selected = self.node;
-        let list = uniform_list("sample-rows", count, move |range, _, cx| {
+        let list = uniform_list(id, count, move |range, _, cx| {
             range
                 .map(|i| {
                     let r = &shown[i];
@@ -138,6 +147,25 @@ impl Shell {
                 })
                 .collect::<Vec<_>>()
         });
+        (head, list.flex_1().min_h_0().into_any_element(), ticked)
+    }
+
+    pub fn samples(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let rows = Rc::new(self.sample_rows(cx));
+        let count = rows.len();
+        let (head, list, ticked) = self.sample_table("sample-rows", rows.clone(), cx);
+        let choice = |id: Option<String>, name: String| {
+            let on = self.kind == id;
+            let button =
+                Button::new(SharedString::from(format!("kind-{}", id.as_deref().unwrap_or("all")))).small().label(name).selected(on);
+            button.on_click(cx.listener(move |this, _, _, cx| {
+                this.kind = id.clone();
+                cx.notify();
+            }))
+        };
+        let kinds =
+            std::iter::once(choice(None, "All".into())).chain(self.lib.samples.iter().map(|s| choice(Some(s.id.clone()), s.name.clone())));
+        let kinds: Vec<Button> = kinds.collect();
         div()
             .size_full()
             .flex()
@@ -163,6 +191,7 @@ impl Shell {
                                     .disabled(ticked.is_empty())
                                     .on_click(cx.listener(move |this, _, window, cx| this.labels(&ticked, window, cx))),
                             )
+                            .children(self.run_button(&rows, cx))
                             .child(Button::new("export-csv").small().outline().label("Export these as CSV").on_click(cx.listener(
                                 |this, _, window, cx| match report::csv(&this.sample_rows(cx)) {
                                     Ok(text) => this.export("samples", &text, window, cx),
@@ -194,7 +223,7 @@ impl Shell {
                     .child(faint(cx).child("Nothing here. Samples show up when they are fixed or taken from a culture."))
                     .into_any_element()
             } else {
-                list.flex_1().min_h_0().into_any_element()
+                list
             })
             .into_any_element()
     }

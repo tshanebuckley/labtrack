@@ -15,7 +15,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use labtrack_core::Record;
-use labtrack_core::condition::{Condition, Field, FieldKind};
+use labtrack_core::condition::{Condition, Field, FieldKind, items, text};
 use labtrack_core::library::Library;
 use serde_json::Value;
 use std::rc::Rc;
@@ -95,24 +95,44 @@ pub struct RecordForm {
 
 impl RecordForm {
     pub fn new(fields: Vec<Field>, lib: Rc<Library>, window: &mut Window, cx: &mut App) -> Entity<Self> {
-        Self::nested(fields, lib, 0, window, cx)
+        Self::nested(fields, None, lib, 0, window, cx)
     }
 
-    fn nested(fields: Vec<Field>, lib: Rc<Library>, depth: usize, window: &mut Window, cx: &mut App) -> Entity<Self> {
+    /// With the values of a record in it, to change them.
+    pub fn filled(fields: Vec<Field>, record: &Record, lib: Rc<Library>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        Self::nested(fields, Some(record), lib, 0, window, cx)
+    }
+
+    fn nested(
+        fields: Vec<Field>,
+        record: Option<&Record>,
+        lib: Rc<Library>,
+        depth: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let now = |key: &str| record.map(|r| text(r, key).to_string());
         let mut out = vec![];
         for f in fields {
             let kind = match f.kind {
-                FieldKind::Date => Kind::Date(date_input(None, window, cx)),
+                FieldKind::Date => Kind::Date(date_input(now(&f.key).and_then(|d| d.parse().ok()), window, cx)),
                 FieldKind::Items => {
                     let Some(child) = f.condition.as_deref().and_then(|c| lib.condition(c)).filter(|_| depth < 4).cloned() else {
                         continue;
                     };
-                    let forms = (0..f.min_items).map(|_| Self::nested(child.fields(), lib.clone(), depth + 1, window, cx)).collect();
+                    let records = record.map(|r| items(r, &f.key)).unwrap_or_default();
+                    let forms = (0..records.len().max(f.min_items))
+                        .map(|i| Self::nested(child.fields(), records.get(i), lib.clone(), depth + 1, window, cx))
+                        .collect();
                     Kind::Items { child: Box::new(child), forms }
                 }
                 _ => {
-                    let state = text_input(f.default.as_deref().unwrap_or(""), &example(f.placeholder.as_deref()), window, cx);
-                    let unit = f.units.first().map(|u| text_input(&u.value, "", window, cx));
+                    let state =
+                        text_input(&now(&f.key).or(f.default.clone()).unwrap_or_default(), &example(f.placeholder.as_deref()), window, cx);
+                    let unit = f.units.first().map(|u| {
+                        let unit = now(&f.unit_key()).filter(|u| !u.is_empty()).unwrap_or(u.value.clone());
+                        text_input(&unit, "", window, cx)
+                    });
                     Kind::Text { state, unit }
                 }
             };
@@ -199,7 +219,7 @@ impl Render for RecordForm {
                         cx.listener(move |this, _, window, cx| {
                             let (lib, depth) = (this.lib.clone(), this.depth + 1);
                             if let Kind::Items { child, forms } = &mut this.fields[i].1 {
-                                forms.push(RecordForm::nested(child.fields(), lib, depth, window, cx));
+                                forms.push(RecordForm::nested(child.fields(), None, lib, depth, window, cx));
                             }
                             cx.notify();
                         }),
@@ -219,12 +239,14 @@ pub fn menu(
     now: &str,
     choices: Vec<(String, String)>,
     chosen: impl Fn(String, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+) -> AnyElement {
     let chosen = Rc::new(chosen);
-    Button::new(id).outline().dropdown_caret(true).label(now.to_string()).w_full().dropdown_menu(move |menu, _, _| {
+    let button = Button::new(id).outline().dropdown_caret(true).label(now.to_string()).w_full();
+    let button = button.dropdown_menu(move |menu, _, _| {
         choices.iter().fold(menu.scrollable(true).max_h(px(320.)), |menu, (id, name)| {
             let (id, chosen) = (id.clone(), chosen.clone());
             menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, window, cx| chosen(id.clone(), window, cx)))
         })
-    })
+    });
+    button.into_any_element()
 }

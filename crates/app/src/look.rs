@@ -166,6 +166,26 @@ pub fn sample(form: &str, stained: usize, gone: bool, side: f32) -> Div {
                 .justify_center()
                 .child(div().size(px(side * 0.3)).rounded_full().bg(rgb(organoid)).border_1().border_color(rgb(organoid_rim))),
         ),
+        "run" => base.child(
+            div()
+                .w(px(side * 0.86))
+                .h(px(side * 0.6))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(RIM))
+                .bg(rgb(0xF4F7FA))
+                .p(px(3.))
+                .flex()
+                .flex_col()
+                .justify_between()
+                .children((0..3).map(|r| {
+                    let well = |c: usize| {
+                        let fill = if gone || (r + c) % 3 == 2 { 0xFFFFFF } else { [0xA9DDB6, 0x7FE0A0][(r + c) % 2] };
+                        div().size(px(side * 0.13)).rounded_full().border_1().border_color(rgb(RIM)).bg(rgb(fill))
+                    };
+                    div().flex().justify_between().children((0..4).map(well))
+                })),
+        ),
         "image" => base.child(
             div()
                 .w(px(side * 0.8))

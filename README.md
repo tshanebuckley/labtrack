@@ -16,7 +16,7 @@ frozen vials. A desktop app in Rust, with [GPUI](https://gpui.rs).
 | **Tracking** | The tracking worksheet: source plate, passage plates, fixation. What remains is worked out, not typed. Studies are active or completed; completed ones are out of the way and can be searched. |
 | **Plates** | 6, 12, 24 and 48-well plates. Each well has its own conditions, coverslip, and samples taken. |
 | **Fixed & samples** | The fixed organoid inventory (age, collection date, date fixed, conditions), filled in by itself, with every other sample and where it is: storage unit, temperature, box. CSV export. |
-| **Staining** | The staining worksheet: slides (any of L, M, R) and coverslips, one sheet for all that are stained alike. Metadata for [recap](https://github.com/tshanebuckley/recap). |
+| **Staining** | The staining worksheet, planned and done: slides (any of L, M, R) and coverslips, one sheet for all that are stained alike. Metadata for [recap](https://github.com/tshanebuckley/recap). |
 
 | | |
 | --- | --- |
@@ -55,6 +55,20 @@ or `~/.local/share` (Linux); Settings shows it. Next to it: `library/` (the lab'
 
 Keep it on the computer's own disk: a database on a shared drive can be damaged. To back it up, close labtrack and copy the file, or
 use Settings > Export all graphs.
+
+## Planning
+
+Choose **Planned** at the bottom of a dialog, and the day it is for. What it will make is drawn dashed, with the codes it will have; select
+it to plan what comes after. When it is done, press **Record it as done** on what it is about (stainings: **Staining > Planned**).
+
+## Searching
+
+- **The list:** the type of graph, active or completed, and Find.
+- **A graph:** **Filter**, by its conditions, days and IDs (`RL-1 to RL-6, CV`). The rest fades, and what fits is counted.
+- **Search:** everything, by what it is, its conditions' fields (virus, strain, MOI, an antibody's target), days, place, status and words.
+  Lines about the same condition are about the same one: that strain *at* that MOI. Searches can be saved, and exported as CSV.
+
+![Search](docs/images/search.png)
 
 ## Labels with LabelForge
 

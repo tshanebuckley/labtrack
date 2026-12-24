@@ -550,7 +550,7 @@ pub fn carry_out(store: &mut Store, lib: &Library, track: Uuid, entry: Entry, pl
     let entry = Entry { mode: Mode::CarriesOut(plan), ..entry };
     let mut step = p.step.clone();
     // What it is done to may be planned itself: that comes first.
-    for id in sources(&step) {
+    for id in p.step_targets() {
         if let Some(n) = t.ahead().node(id).filter(|_| t.node(id).is_none()) {
             refuse!("{} is only planned: make it first", n.code);
         }
@@ -602,17 +602,6 @@ pub fn carry_out(store: &mut Store, lib: &Library, track: Uuid, entry: Entry, pl
         store.record(after.draft(track, Action::Stored { nodes, location: place.text(), place: Some(place) }))?;
     }
     Ok(())
-}
-
-/// What a step is done to.
-fn sources(step: &Action) -> Vec<Uuid> {
-    match step {
-        Action::Derived { nodes, .. } => nodes.iter().flat_map(|n| n.from.iter().map(|s| s.target.node)).collect(),
-        Action::Applied { targets, .. } | Action::Withdrawn { targets, .. } | Action::Discarded { targets } => {
-            targets.iter().map(|t| t.node).collect()
-        }
-        _ => vec![],
-    }
 }
 
 /// The graph an entry is about: for a plan, with what is planned already.

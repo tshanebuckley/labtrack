@@ -30,7 +30,10 @@ impl Shell {
         let sample = self.lib.sample(&n.kind);
         let ready = !targets.is_empty();
         let from = if vessel { "vessel" } else { &n.kind };
-        let choices = self.lib.samples_from(from, &t.kind);
+        // (`t` is the graph as it will be, where what is selected is only planned.)
+        let real = self.store.track(t.id).unwrap_or(t);
+        let choices = self.lib.template(&t.kind, t.template).map(|k| k.samples_from(from)).unwrap_or_default();
+        let run = !n.inputs.is_empty();
         let line = |name: &str, v: String| {
             (!v.is_empty()).then(|| {
                 div()
@@ -97,7 +100,7 @@ impl Shell {
                         )
                         .child(faint(cx).child([days, wells].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "))),
                 )
-                .when(vessel && ready && open && x.until.is_none(), |d| {
+                .when(vessel && ready && open && !n.planned && x.until.is_none(), |d| {
                     d.child(
                         Button::new(SharedString::from(format!("withdraw-{event}")))
                             .ghost()
@@ -135,7 +138,24 @@ impl Shell {
             actions =
                 actions.child(act("do-stain", "Stain", ready && open, |this| Ask::Stain(this.track.zip(this.node).into_iter().collect())));
         }
-        if self.has_label(n) {
+        if run && n.planned {
+            actions = actions.child(act("do-run", "Record the run", true, |_| Ask::RunDone));
+        }
+        let into: Vec<(String, String)> = match n.active() {
+            true => self.lib.tracks.iter().filter(|k| k.inputs.contains(&n.kind)).map(|k| (k.id.clone(), k.name.clone())).collect(),
+            false => vec![],
+        };
+        for (kind, name) in into {
+            let node = n.id;
+            actions = actions.child(
+                Button::new(SharedString::from(format!("do-run-{kind}")))
+                    .small()
+                    .outline()
+                    .label(format!("New {name} run"))
+                    .on_click(cx.listener(move |this, _, window, cx| this.ask(Ask::Run(kind.clone(), vec![node]), window, cx))),
+            );
+        }
+        if self.has_label(n) && !n.planned {
             let one = (t.id, n.id);
             actions = actions.child(
                 Button::new("do-label")
@@ -145,15 +165,60 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, window, cx| this.labels(&[one], window, cx))),
             );
         }
-        if targets.len() == 1 && t.spot(&targets[0]).is_some_and(|s| s.count.is_some()) {
+        if !n.planned && targets.len() == 1 && t.spot(&targets[0]).is_some_and(|s| s.count.is_some()) {
             actions = actions.child(act("do-count", "Count again", open, |_| Ask::Count));
         }
-        if sample.is_none_or(|s| s.stored) {
+        if sample.is_none_or(|s| s.stored) && !n.planned {
             actions = actions.child(act("do-store", "Store", n.active(), |_| Ask::Store));
         }
-        actions = actions.child(act("do-note", "Note", true, |_| Ask::Note)).child(act("do-discard", "Discard", ready, |_| Ask::Discard));
+        if !n.planned {
+            actions =
+                actions.child(act("do-note", "Note", true, |_| Ask::Note)).child(act("do-discard", "Discard", ready, |_| Ask::Discard));
+        }
+        if self.screen != Screen::Tracking {
+            let (track, node) = (t.id, n.id);
+            actions = actions.child(Button::new("show-in-graph").small().outline().label("Show in its graph").on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.screen = Screen::Tracking;
+                    this.show_kind(track);
+                    this.select(track, Some(node), cx);
+                },
+            )));
+        }
+        let plans: Vec<Div> = real
+            .plans_about(n.id)
+            .into_iter()
+            .map(|p| {
+                let (event, problem) = (p.event, p.problem.clone());
+                let text = real.events.iter().find(|e| e.id == event).map(|e| says(real, e)).unwrap_or_default();
+                div()
+                    .py_1p5()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_sm().child(text))
+                    .when(!p.note.is_empty(), |d| d.child(div().text_sm().italic().child(p.note.clone())))
+                    .when_some(problem, |d, e| {
+                        d.child(div().text_xs().text_color(rgb(0x9B1C1C)).child(format!("It no longer fits what was done: {e}")))
+                    })
+                    .child(self.plan_buttons(event, cx))
+            })
+            .collect();
+        // What went into a run, and the runs this went into.
+        let linked: Vec<_> = n
+            .inputs
+            .iter()
+            .map(|l| (l.track, l.node, format!("{} · {}", l.code, l.study)))
+            .chain(self.store.runs_of(n.id).into_iter().filter_map(|r| {
+                let run = r.nodes.first()?;
+                Some((r.id, run.id, format!("{}{} · {}", run.code, if run.planned { " (planned)" } else { "" }, r.name)))
+            }))
+            .collect();
 
-        let mut history = t.history(n.id);
+        let mut history = real.history(n.id);
+        history.retain(|e| !real.plans.iter().any(|p| p.event == e.id)); // (they are above)
         history.reverse();
         let more = history.len().saturating_sub(6);
         if !self.all_history {
@@ -217,7 +282,7 @@ impl Shell {
             ))
             .children(line("Age", if vessel { String::new() } else { r.age.map(|a| format!("day {a}")).unwrap_or_default() }))
             .children(line("Fixed", r.fixed.map(|f| f.to_string()).unwrap_or_default()))
-            .children(line("Made", format!("{}, {}", n.created, n.by)))
+            .children(line(if n.planned { "Planned for" } else { "Made" }, format!("{}, {}", n.created, n.by)))
             .children(line("Passage", n.passage.map(|p| p.to_string()).unwrap_or_default()))
             .children(line(
                 "Stored in",
@@ -227,6 +292,7 @@ impl Shell {
             ))
             .when_some(t.completed, |d, w| d.child(faint(cx).child(format!("This study was completed on {w}. Reopen it to record more."))))
             .children(line("Details", n.detail.clone()))
+            .children(line("Study", if run { t.name.clone() } else { String::new() }))
             .children(line("Of", t.about.values().map(|a| a.text.clone()).collect::<Vec<_>>().join(", ")))
             .when(!parents.is_empty(), |d| {
                 d.child(
@@ -256,8 +322,23 @@ impl Shell {
                 }))
             })
             .child(div().pt_1().child(actions))
-            .child(heading(if plate && ready { "Exposed to (chosen wells)" } else { "Exposed to" }))
-            .when(exposures.is_empty(), |d| d.child(faint(cx).child("Nothing recorded.")))
+            .when(!plans.is_empty(), |d| d.child(heading("Planned")).children(plans))
+            .when(!linked.is_empty(), |d| {
+                d.child(heading(if run { "In this run" } else { "In runs" })).children(linked.into_iter().map(|(track, node, text)| {
+                    div()
+                        .id(SharedString::from(format!("linked-{node}")))
+                        .text_sm()
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(rgb(look::TEAL)))
+                        .child(text)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.show_kind(track);
+                            this.select(track, Some(node), cx)
+                        }))
+                }))
+            })
+            .when(!run, |d| d.child(heading(if plate && ready { "Exposed to (chosen wells)" } else { "Exposed to" })))
+            .when(exposures.is_empty() && !run, |d| d.child(faint(cx).child("Nothing recorded.")))
             .children(exposures)
             .when(plate, |d| d.children(self.taken_from(t, n, &targets, cx)))
             .child(heading("History"))
@@ -274,6 +355,28 @@ impl Shell {
                 d.child(heading("Notes at the start")).child(div().text_sm().child(t.note.clone()))
             });
         panel.child(div().size_full().overflow_y_scrollbar().child(content)).into_any_element()
+    }
+
+    /// Record a planned step as done, or drop it.
+    pub fn plan_buttons(&self, event: uuid::Uuid, cx: &Context<Self>) -> Div {
+        let track = self.store.tracks().iter().find(|t| t.plans.iter().any(|p| p.event == event)).map(|t| t.id);
+        let button = |id: &str, label: &str, ask: fn(uuid::Uuid) -> Ask| {
+            Button::new(SharedString::from(format!("{id}-{event}"))).xsmall().outline().label(label.to_string()).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    // (From a list of plans: of the graph the plan is in.)
+                    if let Some(t) = track.filter(|t| this.track != Some(*t)) {
+                        this.track = Some(t);
+                        this.node = this.store.track(t).and_then(|t| t.nodes.first()).map(|n| n.id);
+                    }
+                    this.ask(ask(event), window, cx)
+                },
+            ))
+        };
+        div().flex().gap_2().child(button("carry-out", "Record it as done…", Ask::CarryOut)).child(button(
+            "drop",
+            "Drop the plan…",
+            Ask::Void,
+        ))
     }
 
     /// What was taken from the chosen wells (or the whole plate), to go to.

@@ -14,12 +14,14 @@ app (GPUI)  ──►  core (no interface)
 
 | Core module | What it does |
 | --- | --- |
-| `library` | What can be tracked: conditions, vessels, samples and track kinds, from JSON ([library.md](library.md)). |
+| `library` | What can be tracked: conditions, vessels, samples and track kinds, from YAML and JSON ([library.md](library.md)). |
 | `condition` | LabelForge's condition format: its fields, checks, and text (the same as LabelForge's). |
 | `event` | What happened: one dated entry at a time. |
 | `state` | How things are, worked out from the events. Every rule is here. |
 | `make` | The entries for what a person does (start, passage, take, apply, stain). The dialogs only fill in its structs. |
 | `store` | The SQLite file; tracking graphs in and out. |
+| `tables` | SQL tables made from the entries, by the graph templates. |
+| `query` | Questions about them: the filter above a graph, and the Search screen. |
 | `share` | Samples as a labdomain document, for the QR codes LabelForge scans. |
 | `report` | The inventory table, CSV, metadata for recap, entries in words. |
 
@@ -54,6 +56,18 @@ have no time and come first on their day.
 
 **Active and completed.** `Completed` and `Reopened` are entries. After the first, only what is stored can be moved, noted or
 discarded; an entry dated before it is still accepted. Nothing is moved or deleted: the screens leave completed studies out.
+
+**Plans are entries.** `Planned` holds the very entry it is a plan for, with the ids and codes of what it will make. Replaying keeps it
+aside; `Track::ahead` is a copy of the graph with all plans done, for what is drawn dashed and for planning more. The entry that carries a
+plan out names it (`Event::plan`). A plan that no longer fits is kept and says why.
+
+**A run is a graph of its own.** It links to samples of other graphs (`NewNode::inputs`) by their ids, with their code and conditions as they
+were, so that each graph can still be replayed, exported and read alone.
+
+**The entries are the record; the tables are made from them.** Each step of a template has a table per version (`step_cdna_v1`) with a
+column per field, and a view over all versions (`step_cdna`). They are written with every entry, and made anew when a new labtrack (or
+template) needs others: no migration ever touches what was recorded. Conditions stay JSON in `exposures.record`, asked with SQLite's
+JSON functions. Any SQLite tool can read the file (while labtrack is closed): `SELECT code, rna, rna_unit FROM step_cdna WHERE age > 70`.
 
 **One window at a time.** The file is locked while it is open. It belongs on the computer's own disk.
 

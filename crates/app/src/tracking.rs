@@ -9,7 +9,7 @@ use chrono::NaiveDate;
 #[allow(unused_imports)]
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme, Sizable,
+    ActiveTheme, Selectable, Sizable,
     button::{Button, ButtonVariants},
     input::Input,
     scroll::ScrollableElement,
@@ -24,63 +24,121 @@ use uuid::Uuid;
 const CARD: (f32, f32) = (188., 92.);
 const GAP: (f32, f32) = (44., 14.);
 
-/// A box of the graph: a node, or several like samples taken together.
+/// A box of the graph: a node, or several like samples taken together; or something of another graph.
 struct Card {
     nodes: Vec<Uuid>,
     group: Option<(Uuid, String, NaiveDate)>,
-    from: Option<usize>,
+    from: Vec<usize>,
     col: usize,
     y: f32,
+    /// Another graph's: a run these samples went into, or a run's samples.
+    other: Option<Other>,
+}
+struct Other {
+    track: Uuid,
+    title: String,
+    text: String,
+    /// The picture's shape.
+    form: String,
+    planned: bool,
 }
 
 /// Where everything goes: what came from a node is one column on, at its height.
-fn place(t: &Track, opened: &std::collections::HashSet<(Uuid, String, NaiveDate)>) -> (Vec<Card>, usize, f32) {
+fn place(t: &Track, runs: &[&Track], opened: &std::collections::HashSet<(Uuid, String, NaiveDate)>) -> (Vec<Card>, usize, f32) {
     let mut children: HashMap<Option<Uuid>, Vec<&Node>> = HashMap::new();
-    for n in &t.nodes {
+    // (What is done, and what is planned to come of it.)
+    for n in t.nodes.iter().chain(t.ahead().nodes.iter().filter(|n| t.node(n.id).is_none())) {
         children.entry(n.from.first().map(|s| s.target.node)).or_default().push(n);
     }
     let mut cards: Vec<Card> = vec![];
-    let mut y = 0.;
+    let (mut y, mut height) = (0., 0_f32);
     // Depth first: a card's height is that of its first child, and siblings go below one another.
+    type Children<'a> = HashMap<Option<Uuid>, Vec<&'a Node>>;
+    /// The same for samples that are alike, and have the same made of them, on the same days.
+    fn likeness(n: &Node, children: &Children) -> Option<String> {
+        let mut below = vec![];
+        for c in children.get(&Some(n.id)).into_iter().flatten() {
+            below.push(likeness(c, children)?);
+        }
+        below.sort();
+        (n.class == Class::Sample).then(|| format!("{} {} {} [{}]", n.kind, n.created.date, n.planned, below.join(",")))
+    }
+    #[allow(clippy::too_many_arguments)]
     fn put(
-        at: Option<Uuid>,
+        // What it came from: one, or a group of like ones.
+        at: &[Uuid],
         from: Option<usize>,
         col: usize,
         y: &mut f32,
         cards: &mut Vec<Card>,
-        children: &HashMap<Option<Uuid>, Vec<&Node>>,
+        children: &Children,
         opened: &std::collections::HashSet<(Uuid, String, NaiveDate)>,
     ) {
         let mut done: Vec<Uuid> = vec![];
-        let list = children.get(&at).map(Vec::as_slice).unwrap_or_default();
-        for (i, n) in list.iter().enumerate() {
+        let list: Vec<&Node> = match at {
+            [] => children.get(&None).cloned().unwrap_or_default(),
+            several => several.iter().flat_map(|a| children.get(&Some(*a)).cloned().unwrap_or_default()).collect(),
+        };
+        let mut first = true;
+        for n in &list {
             if done.contains(&n.id) {
                 continue;
             }
-            if i > 0 {
+            if !std::mem::take(&mut first) {
                 *y += CARD.1 + GAP.1;
             }
-            let alike: Vec<Uuid> = list
-                .iter()
-                .filter(|m| {
-                    m.class == Class::Sample && m.kind == n.kind && m.created.date == n.created.date && !children.contains_key(&Some(m.id))
-                })
-                .map(|m| m.id)
-                .collect();
-            let key = at.map(|a| (a, n.kind.clone(), n.created.date));
+            let key = at.first().map(|a| (*a, n.kind.clone(), n.created.date));
+            let like = likeness(n, children).filter(|_| !key.as_ref().is_some_and(|k| opened.contains(k)));
+            let alike: Vec<Uuid> = match like {
+                Some(_) => list.iter().filter(|m| likeness(m, children) == like).map(|m| m.id).collect(),
+                None => vec![],
+            };
             let index = cards.len();
-            if alike.len() > 2 && alike.contains(&n.id) && !key.as_ref().is_some_and(|k| opened.contains(k)) {
-                done.extend(&alike);
-                cards.push(Card { nodes: alike, group: key, from, col, y: *y });
-                continue;
-            }
-            cards.push(Card { nodes: vec![n.id], group: None, from, col, y: *y });
-            put(Some(n.id), Some(index), col + 1, y, cards, children, opened);
+            let (nodes, group) = if alike.len() > 2 { (alike, key) } else { (vec![n.id], None) };
+            done.extend(&nodes);
+            cards.push(Card { nodes: nodes.clone(), group, from: from.into_iter().collect(), col, y: *y, other: None });
+            put(&nodes, Some(index), col + 1, y, cards, children, opened);
         }
     }
-    put(None, None, 0, &mut y, &mut cards, &children, opened);
+    put(&[], None, 0, &mut y, &mut cards, &children, opened);
+    // A run's samples stand before it, by study; the runs that samples of this graph went into, after them.
+    if let Some(run) = t.nodes.first().filter(|n| !n.inputs.is_empty()) {
+        let mut studies: Vec<(Uuid, Vec<&labtrack_core::event::Link>)> = vec![];
+        for l in &run.inputs {
+            match studies.iter_mut().find(|(t, _)| *t == l.track) {
+                Some((_, list)) => list.push(l),
+                None => studies.push((l.track, vec![l])),
+            }
+        }
+        cards.iter_mut().for_each(|c| c.col += 1);
+        for (i, (track, links)) in studies.into_iter().enumerate() {
+            let title = match links.as_slice() {
+                [one] => one.code.clone(),
+                l => format!("{} to {}", l[0].code, l[l.len() - 1].code.rsplit('-').next().unwrap_or_default()),
+            };
+            let other = Other { track, title, text: links[0].study.clone(), form: "tube".into(), planned: false };
+            let y = i as f32 * (CARD.1 + GAP.1);
+            cards.push(Card { nodes: links.iter().map(|l| l.node).collect(), group: None, from: vec![], col: 0, y, other: Some(other) });
+            let me = cards.len() - 1;
+            cards[0].from.push(me);
+            height = height.max(y + CARD.1);
+        }
+    }
+    for run in runs {
+        let Some(node) = run.nodes.first() else { continue };
+        let has = |c: &Card| c.other.is_none() && c.nodes.iter().any(|n| node.inputs.iter().any(|l| l.node == *n));
+        let from: Vec<usize> = (0..cards.len()).filter(|i| has(&cards[*i])).collect();
+        let Some(first) = from.first().map(|i| (cards[*i].col + 1, cards[*i].y)) else { continue };
+        let (col, mut y) = (from.iter().map(|i| cards[*i].col + 1).max().unwrap_or(first.0), first.1);
+        while let Some(c) = cards.iter().find(|c| c.col == col && (c.y - y).abs() < CARD.1 + GAP.1) {
+            y = c.y + CARD.1 + GAP.1;
+        }
+        let other = Other { track: run.id, title: node.code.clone(), text: run.name.clone(), form: "run".into(), planned: node.planned };
+        cards.push(Card { nodes: vec![node.id], group: None, from, col, y, other: Some(other) });
+        height = height.max(y + CARD.1);
+    }
     let cols = cards.iter().map(|c| c.col + 1).max().unwrap_or(1);
-    (cards, cols, y + CARD.1)
+    (cards, cols, height.max(y + CARD.1))
 }
 
 impl Shell {
@@ -95,11 +153,27 @@ impl Shell {
 
     fn track_list(&self, cx: &mut Context<Self>) -> Div {
         let find = value(&self.find_track, cx).to_lowercase();
+        let kinds: Vec<(String, String)> = std::iter::once((String::new(), "All types".to_string()))
+            .chain(self.lib.tracks.iter().map(|k| (k.id.clone(), k.name.clone())))
+            .collect();
+        let kind = self.graph_kind.clone().unwrap_or_default();
+        let kind_name = kinds.iter().find(|k| k.0 == kind).map_or("All types", |k| &k.1).to_string();
+        let me = cx.entity();
+        let choose = crate::form::menu("graph-kind", &kind_name, kinds, move |id, _, cx| {
+            me.update(cx, |this, cx| this.show_graph_kind(Some(id).filter(|i| !i.is_empty()), cx))
+        });
+        let of_kind = |t: &&Track| self.graph_kind.as_ref().is_none_or(|k| *k == t.kind);
         let about = |t: &Track| t.about.values().map(|a| a.text.clone()).collect::<Vec<_>>().join(", ");
+        let plans = |t: &Track| if t.plans.is_empty() { String::new() } else { format!("{} planned", t.plans.len()) };
         let words: Vec<&str> = find.split_whitespace().collect();
         let done = self.studies == Studies::Completed;
-        let (shown, others): (Vec<&Track>, Vec<&Track>) =
-            self.store.tracks().iter().filter(|t| labtrack_core::report::is_about(t, &words)).partition(|t| t.completed.is_some() == done);
+        let (shown, others): (Vec<&Track>, Vec<&Track>) = self
+            .store
+            .tracks()
+            .iter()
+            .filter(of_kind)
+            .filter(|t| labtrack_core::report::is_about(t, &words))
+            .partition(|t| t.completed.is_some() == done);
         let nothing = shown.is_empty();
         let others = if words.is_empty() { 0 } else { others.len() };
         let items: Vec<_> = shown
@@ -110,12 +184,19 @@ impl Shell {
                 let growing = t.nodes.iter().filter(|n| n.class == Class::Vessel && n.active()).count();
                 let growing = match (t.completed, growing) {
                     (Some(_), _) => String::new(),
+                    (_, 0) if t.nodes.first().is_some_and(|n| !n.inputs.is_empty()) => {
+                        let n = &t.nodes[0];
+                        format!("{} samples", n.inputs.len())
+                    }
                     (_, 0) => "nothing in culture".into(),
                     (_, n) => format!("{n} in culture"),
                 };
                 let dates = match t.completed {
                     Some(w) => format!("{} to {} {}", t.started, w.date, t.by),
-                    None => format!("Started {} {}", t.started, t.by),
+                    None => match t.nodes.first().filter(|n| n.planned) {
+                        Some(n) => format!("Planned for {} {}", n.created.date, t.by),
+                        None => format!("Started {} {}", t.started, t.by),
+                    },
                 };
                 div()
                     .id(SharedString::from(format!("track-{id}")))
@@ -127,7 +208,10 @@ impl Shell {
                     .when(on, |d| d.bg(rgb(look::TEAL_PALE)))
                     .when(!on, |d| d.hover(|s| s.bg(cx.theme().muted)))
                     .child(div().text_sm().font_semibold().child(t.name.clone()))
-                    .child(faint(cx).child([about(t), growing].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")))
+                    .child(
+                        faint(cx)
+                            .child([about(t), growing, plans(t)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")),
+                    )
                     .child(faint(cx).child(dates))
                     .on_click(cx.listener(move |this, _, _, cx| this.select(id, first, cx)))
             })
@@ -153,6 +237,7 @@ impl Shell {
                             .label("New tracking graph")
                             .on_click(cx.listener(|this, _, window, cx| this.ask(Ask::Start, window, cx))),
                     )
+                    .child(choose)
                     .child(self.choose_studies(false, cx))
                     .child(Input::new(&self.find_track).id("find-track").cleanable(true)),
             )
@@ -196,24 +281,47 @@ impl Shell {
                 .child(faint(cx).child("Start with a source plate of organoids, or a flask or plate of cells."))
                 .into_any_element();
         };
-        let (cards, cols, height) = place(t, &self.opened);
+        // The runs samples of this graph went into, or are planned for.
+        let mut runs: Vec<&Track> = t.ahead().nodes.iter().flat_map(|n| self.store.runs_of(n.id)).collect();
+        runs.sort_by_key(|r| r.id);
+        runs.dedup_by_key(|r| r.id);
+        let (cards, cols, height) = place(t, &runs, &self.opened);
+        let filter = self.filter.read(t.id, cx);
+        let found = filter.as_ref().ok().filter(|f| !f.is_empty()).map(|f| {
+            // What is planned is looked through as well.
+            let mut all = labtrack_core::query::find(&self.store, f).unwrap_or_default();
+            let ahead = labtrack_core::query::Filter { status: labtrack_core::query::Status::Planned, ..f.clone() };
+            let counts = labtrack_core::query::count(&all);
+            all.extend(labtrack_core::query::find(&self.store, &ahead).unwrap_or_default());
+            (all.into_iter().map(|f| f.node).collect::<std::collections::HashSet<Uuid>>(), counts)
+        });
         let x = |col: usize| col as f32 * (CARD.0 + GAP.0);
         let width = x(cols) - GAP.0;
 
-        let lines: Vec<(Point<f32>, Point<f32>)> = cards
+        let planned = |c: &Card| match &c.other {
+            Some(o) => o.planned,
+            None => t.node(c.nodes[0]).is_none_or(|n| n.planned),
+        };
+        let lines: Vec<(Point<f32>, Point<f32>, bool)> = cards
             .iter()
-            .filter_map(|c| {
-                let from = &cards[c.from?];
-                Some((point(x(from.col) + CARD.0, from.y + CARD.1 / 2.), point(x(c.col), c.y + CARD.1 / 2.)))
+            .flat_map(|c| {
+                let line = |i: &usize| {
+                    let from = &cards[*i];
+                    (point(x(from.col) + CARD.0, from.y + CARD.1 / 2.), point(x(c.col), c.y + CARD.1 / 2.), planned(c))
+                };
+                c.from.iter().map(line).collect::<Vec<_>>()
             })
             .collect();
         let edges = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
-                for (a, b) in &lines {
+                for (a, b, planned) in &lines {
                     let at = |p: Point<f32>| bounds.origin + point(px(p.x), px(p.y));
                     let mid = (a.x + b.x) / 2.;
                     let mut line = PathBuilder::stroke(px(1.5));
+                    if *planned {
+                        line = line.dash_array(&[px(5.), px(4.)]);
+                    }
                     line.move_to(at(*a));
                     line.cubic_bezier_to(at(point(b.x - 5., b.y)), at(point(mid, a.y)), at(point(mid, b.y)));
                     let mut head = PathBuilder::fill();
@@ -229,8 +337,13 @@ impl Shell {
 
         // The worksheet's headings, by what each column holds.
         let headings = (0..cols).map(|c| {
-            let here: Vec<&Node> = cards.iter().filter(|k| k.col == c).filter_map(|k| t.node(k.nodes[0])).collect();
-            let name = if c == 0 {
+            let here: Vec<&Node> = cards.iter().filter(|k| k.col == c).filter_map(|k| t.node_or_planned(k.nodes[0])).collect();
+            let other = cards.iter().any(|k| k.col == c && k.other.is_some());
+            let name = if other && here.is_empty() {
+                if c == 0 { "Samples" } else { "Runs" }
+            } else if t.nodes.first().is_some_and(|n| !n.inputs.is_empty()) {
+                "Run"
+            } else if c == 0 {
                 "Source"
             } else if here.iter().any(|n| n.class == Class::Vessel) {
                 "Passage"
@@ -246,9 +359,13 @@ impl Shell {
         let boxes: Vec<_> = cards
             .iter()
             .filter_map(|c| {
-                let n = t.node(c.nodes[0])?;
-                let card = div().absolute().left(px(x(c.col))).top(px(c.y)).w(px(CARD.0)).h(px(CARD.1));
-                Some(card.child(self.card(t, n, c, cx)))
+                let faded = found.as_ref().is_some_and(|(all, _)| c.other.is_some() || !c.nodes.iter().any(|n| all.contains(n)));
+                let card = div().when(faded, |d| d.opacity(0.25)).absolute().left(px(x(c.col))).top(px(c.y)).w(px(CARD.0)).h(px(CARD.1));
+                if let Some(o) = &c.other {
+                    return Some(card.child(self.other_card(o, c.nodes[0], cx)));
+                }
+                let matched = found.as_ref().map(|(all, _)| c.nodes.iter().filter(|n| all.contains(n)).count());
+                Some(card.child(self.card(t, t.node_or_planned(c.nodes[0])?, c, matched, cx)))
             })
             .collect();
 
@@ -303,6 +420,8 @@ impl Shell {
             .children(first.and_then(|n| n.passage).map(|p| head("Passage", p.to_string())))
             .child(head("Signature", t.by.clone()));
         let id = t.id;
+        let newer = self.lib.track(&t.kind).map(|k| k.version).filter(|v| *v > t.template && t.completed.is_none());
+        let lost = t.plans.iter().filter(|p| p.problem.is_some()).count();
         div()
             .size_full()
             .flex()
@@ -340,6 +459,21 @@ impl Shell {
                                         .child(format!("Completed {}", w.date)),
                                 )
                             })
+                            .when_some(newer, |d, v| {
+                                d.child(
+                                    Button::new("retemplate")
+                                        .small()
+                                        .outline()
+                                        .label(format!("Update to template v{v}…"))
+                                        .on_click(cx.listener(move |this, _, window, cx| this.ask(Ask::Retemplate(v), window, cx))),
+                                )
+                            })
+                            .child(Button::new("filter").small().outline().label("Filter").selected(self.filter.open).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.filter.toggle(window, cx);
+                                    cx.notify();
+                                }),
+                            ))
                             .child(match t.completed {
                                 None => Button::new("complete")
                                     .small()
@@ -360,7 +494,15 @@ impl Shell {
                                     .on_click(cx.listener(move |this, _, window, cx| this.export_graphs(Some(id), window, cx))),
                             ),
                     )
-                    .child(header),
+                    .child(header)
+                    .when(lost > 0, |d| {
+                        d.child(div().px_3().py_1().rounded_md().bg(rgb(0xFFF4E0)).text_sm().child(format!(
+                            "{lost} planned step{} no longer fit{} what was done: select what it is about to see why.",
+                            if lost == 1 { "" } else { "s" },
+                            if lost == 1 { "s" } else { "" }
+                        )))
+                    })
+                    .when(self.filter.open, |d| d.child(self.filter_bar(id, filter.err(), found.map(|f| f.1), cx))),
             )
             .child(
                 div().id("graph").flex_1().min_h_0().overflow_scrollbar().child(
@@ -374,14 +516,51 @@ impl Shell {
             .into_any_element()
     }
 
-    fn card(&self, t: &Track, n: &Node, c: &Card, cx: &Context<Self>) -> AnyElement {
+    /// Something of another graph, to go to.
+    fn other_card(&self, o: &Other, node: Uuid, cx: &Context<Self>) -> AnyElement {
+        let track = o.track;
+        div()
+            .id(SharedString::from(format!("other-{node}")))
+            .test_support()
+            .size_full()
+            .p_2()
+            .rounded_lg()
+            .border_1()
+            .when(o.planned, |d| d.border_dashed())
+            .border_color(rgb(0x9FB3C8))
+            .bg(rgb(0xF4F8FC))
+            .cursor_pointer()
+            .overflow_hidden()
+            .hover(|s| s.border_color(rgb(look::TEAL)))
+            .flex()
+            .gap_2()
+            .items_center()
+            .child(look::sample(&o.form, 0, false, 46.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_sm().font_semibold().truncate().child(o.title.clone()))
+                    .child(div().text_xs().line_clamp(2).text_ellipsis().child(o.text.clone()))
+                    .child(faint(cx).child(if o.planned { "Planned" } else { "" })),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.show_kind(track);
+                this.select(track, Some(node), cx)
+            }))
+            .into_any_element()
+    }
+
+    /// `matched`: how many of it the filter found.
+    fn card(&self, t: &Track, n: &Node, c: &Card, matched: Option<usize>, cx: &Context<Self>) -> AnyElement {
         let on = self.node.is_some_and(|id| c.nodes.contains(&id));
         let gone = c.nodes.iter().all(|id| t.node(*id).is_some_and(|n| !n.active()));
+        let due = t.plan_of(n.id).map(|p| p.due).or(n.planned.then_some(n.created));
         let several = c.nodes.len() > 1;
         // What it has that its source didn't: the source's own is a click away.
         let own: Vec<_> = n.exposures().into_iter().filter(|x| !x.inherited).collect();
         let state = match (several, n.count(), n.class) {
-            (true, ..) => format!("{} to {}", n.code, t.node(c.nodes[c.nodes.len() - 1]).map_or("", |n| &n.code)),
+            (true, ..) => format!("{} to {}", n.code, t.node_or_planned(c.nodes[c.nodes.len() - 1]).map_or("", |n| &n.code)),
             (_, Some(count), Class::Vessel) => format!("{count} remaining"),
             (_, Some(0), Class::Sample) => "used up".into(),
             (_, Some(count), Class::Sample) => format!("{count} organoid{}", if count == 1 { "" } else { "s" }),
@@ -391,6 +570,14 @@ impl Shell {
             }
         };
         let state = if several || n.count().is_some() || n.spots().len() > 1 { state } else { String::new() };
+        let state = match due {
+            Some(d) => format!("Planned {}", d.date.format("%m-%d")),
+            None => state,
+        };
+        let state = match matched.filter(|m| several && *m > 0 && *m < c.nodes.len()) {
+            Some(m) => format!("{m} of them found"),
+            None => state,
+        };
         let title = if several { format!("{} × {}", c.nodes.len(), n.kind_name) } else { n.code.clone() };
         let name = if several {
             String::new()
@@ -400,7 +587,18 @@ impl Shell {
             n.label.clone()
         };
         let (track, node, group) = (t.id, c.nodes[0], c.group.clone());
-        let conditions = if several { String::new() } else { in_short(&own) };
+        // What is planned for it, by the graph as it will be.
+        let next: Vec<String> = match (several, n.planned) {
+            (false, false) => {
+                t.ahead().node(n.id).into_iter().flat_map(|a| a.exposures()).filter(|x| x.planned).map(|x| x.name.clone()).collect()
+            }
+            _ => vec![],
+        };
+        let mut conditions = if several { String::new() } else { in_short(&own) };
+        if !next.is_empty() {
+            conditions =
+                [conditions, format!("Planned: {}", next.join(", "))].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("; ");
+        }
         div()
             .id(SharedString::from(format!("node-{}", c.nodes[0])))
             .size_full()
@@ -411,6 +609,7 @@ impl Shell {
             .overflow_hidden()
             .border_color(if on { rgb(look::TEAL).into() } else { cx.theme().border })
             .bg(if on { rgb(look::TEAL_PALE).into() } else { cx.theme().background })
+            .when(n.planned, |d| d.border_dashed().when(!on, |d| d.border_color(rgb(0x8FA3B5))))
             .when(gone, |d| d.bg(rgb(0xF6F7F8)).text_color(cx.theme().muted_foreground))
             .hover(|s| s.border_color(rgb(look::TEAL)))
             .flex()

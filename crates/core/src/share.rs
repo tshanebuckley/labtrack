@@ -50,11 +50,11 @@ pub fn labels(samples: &[(&Track, &Node)], lib: &Library) -> Result<Doc> {
 fn item(t: &Track, n: &Node, what: &str, lib: &Library) -> Item {
     let fixation = t.fixation(n.id);
     let collected = t.collected(n.id);
-    // Exposed until it was collected: when it was fixed, unless another day was typed; without a fixation, when it was made.
+    // Exposed until it was collected: when it was fixed, unless another day was typed; without a fixation, when it was lysed or frozen.
     let end = match (fixation, collected) {
         (Some(f), Some(day)) if day != f.created.date => When { date: day, at: None },
         (Some(f), _) => f.created,
-        _ => n.created,
+        _ => t.left_culture(n.id).unwrap_or(n.created),
     };
     let mut details: Vec<(String, String)> = vec![];
     if let Some(sample) = lib.sample(&n.kind) {
@@ -78,7 +78,7 @@ fn item(t: &Track, n: &Node, what: &str, lib: &Library) -> Item {
         kind: n.kind_name.clone(),
         label: n.label.clone(),
         of: t.about.iter().map(|(id, a)| (id.clone(), a.text.clone())).collect(),
-        age_days: t.age(collected.unwrap_or(n.created.date)),
+        age_days: t.age(collected.unwrap_or(end.date)),
         collected: collected.map(|d| d.to_string()),
         fixed: fixation.map(|f| when(f.created)),
         made: Some(when(n.created)),

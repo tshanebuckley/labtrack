@@ -25,6 +25,7 @@ impl<'a> Bench<'a> {
         if demo {
             labtrack_core::demo::fill(&mut store, &lib).unwrap();
         }
+        store.settle(&mut lib).unwrap();
         cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_reduce_motion(true);
@@ -172,12 +173,12 @@ fn slides_are_stained_on_one_sheet(cx: &mut TestAppContext) {
         s.store
             .tracks()
             .iter()
-            .flat_map(|t| &t.nodes)
-            .filter(|n| n.kind == "slide" && n.stains().is_empty())
-            .map(|n| n.id)
+            .flat_map(|t| t.nodes.iter().map(move |n| (t, n)))
+            .filter(|(t, n)| n.kind == "slide" && t.ahead().node(n.id).unwrap().stains().is_empty()) // (two have a plan)
+            .map(|(_, n)| n.id)
             .collect::<Vec<_>>()
     });
-    assert_eq!(waiting.len(), 4);
+    assert_eq!(waiting.len(), 2);
     let (shell, tick) = (b.shell.clone(), waiting.clone());
     b.run(|_, cx| {
         shell.update(cx, |s, cx| {
@@ -206,7 +207,7 @@ fn slides_are_stained_on_one_sheet(cx: &mut TestAppContext) {
 fn every_screen_draws_with_and_without_data(cx: &mut TestAppContext) {
     let mut b = Bench::open(cx, false);
     for demo in [false, true] {
-        for screen in ["nav-tracking", "nav-plates", "nav-samples", "nav-staining", "nav-settings"] {
+        for screen in ["nav-tracking", "nav-plates", "nav-samples", "nav-staining", "nav-search", "nav-settings"] {
             b.click(screen);
             b.run(|_, _| ());
         }
@@ -224,12 +225,25 @@ fn a_study_is_completed_found_and_reopened(cx: &mut TestAppContext) {
     b.run(|_, cx| shell.update(cx, |s, cx| s.select(organoids.0, Some(organoids.1), cx)));
     b.ask("complete");
     b.press("ok");
+    b.run(|w, _| assert!(w.within("dialog").try_find("error").is_some(), "steps are planned"));
+    b.press("cancel");
+    b.wait(false);
+    b.run(|_, cx| {
+        shell.update(cx, |s, _| {
+            let plans: Vec<_> = s.store.track(organoids.0).unwrap().plans.iter().rev().map(|p| p.event).collect();
+            for p in plans {
+                s.store.void(organoids.0, p, "SB", "no time").unwrap();
+            }
+        })
+    });
+    b.ask("complete");
+    b.press("ok");
     b.run(|w, _| assert!(w.within("dialog").try_find("error").is_some(), "dishes are still in culture"));
     b.press("discard-growing");
     b.ok();
     assert_eq!(
         b.read(|s| (s.studies, s.active().count(), s.store.track(organoids.0).unwrap().completed.is_some())),
-        (Studies::Completed, 1, true)
+        (Studies::Completed, 3, true)
     );
     b.click("studies-active");
     assert!(b.read(|s| s.selected().unwrap().0.completed.is_none()));
@@ -237,7 +251,7 @@ fn a_study_is_completed_found_and_reopened(cx: &mut TestAppContext) {
     b.run(|_, cx| shell.update(cx, |s, cx| s.select(organoids.0, Some(organoids.1), cx)));
     b.ask("reopen");
     b.ok();
-    assert_eq!(b.read(|s| (s.studies, s.active().count())), (Studies::Active, 2));
+    assert_eq!(b.read(|s| (s.studies, s.active().count())), (Studies::Active, 4));
 }
 
 #[gpui_kit::test]
@@ -274,7 +288,7 @@ fn labels_are_shown_as_codes(cx: &mut TestAppContext) {
     b.click("nav-samples");
     b.click("kind-rna_lysate");
     b.click("tick-all");
-    assert_eq!(b.read(|s| s.ticked.len()), 6);
+    assert_eq!(b.read(|s| s.ticked.len()), 7);
     b.ask("labels");
     b.run(|w, _| {
         let code = w.within("dialog").find("qr").bounds();
@@ -285,4 +299,145 @@ fn labels_are_shown_as_codes(cx: &mut TestAppContext) {
     // A label of its own, from the panel.
     b.click(("row", 0usize));
     b.ask("do-label");
+}
+
+fn select(b: &mut Bench, find: impl Fn(&labtrack_core::state::Node) -> bool) {
+    let at = b.read(|s| {
+        s.store.tracks().iter().find_map(|t| t.ahead().nodes.iter().find(|n| find(n)).map(|n| (t.id, n.id))).expect("nothing like that")
+    });
+    let shell = b.shell.clone();
+    b.run(|_, cx| shell.update(cx, |s, cx| s.select(at.0, Some(at.1), cx)));
+}
+
+#[gpui_kit::test]
+fn a_step_is_planned_then_recorded_as_done(cx: &mut TestAppContext) {
+    let mut b = Bench::open(cx, true);
+    select(&mut b, |n| n.label == "HSV-1");
+    let count = |b: &mut Bench| b.read(|s| s.selected().unwrap().1.count());
+    assert_eq!(count(&mut b), Some(2));
+    let tomorrow = (chrono::Local::now() + chrono::Duration::minutes(5)).format("%H:%M").to_string();
+    b.ask("do-take");
+    b.press("sample-fixed_organoids");
+    b.fill("taken", "2");
+    b.press("is-planned");
+    b.fill("time", &tomorrow); // (later than now: fine for a plan)
+    b.ok();
+    assert_eq!(count(&mut b), Some(2), "a plan takes nothing");
+    let plan = b.read(|s| {
+        let (t, n) = s.selected().unwrap();
+        t.plans_about(n.id)[0].event
+    });
+    // On what it will make, more can be planned, and nothing else.
+    select(&mut b, |n| n.planned && n.kind == "fixed_organoids" && n.code == "FX-0006");
+    b.ask("do-take");
+    b.fill("taken", "1");
+    b.ok();
+    select(&mut b, |n| n.label == "HSV-1");
+    b.ask(Box::leak(format!("carry-out-{plan}").into_boxed_str()));
+    b.fill(("carried", 0usize), "1"); // one was lost
+    b.ok();
+    assert_eq!(count(&mut b), Some(1));
+    b.read(|s| {
+        let t = s.selected().unwrap().0;
+        let tube = t.nodes.iter().find(|n| n.code == "FX-0006").unwrap();
+        assert_eq!((tube.count(), tube.planned, t.plans_about(tube.id).len()), (Some(1), false, 1));
+    });
+}
+
+#[gpui_kit::test]
+fn a_planned_staining_is_recorded_with_changes(cx: &mut TestAppContext) {
+    let mut b = Bench::open(cx, true);
+    b.click("nav-staining");
+    b.click("stains-planned");
+    let (plan, slides) = b.read(|s| {
+        let t = s.active().find(|t| t.counted).unwrap();
+        let p = t.plans.iter().find(|p| matches!(p.step, labtrack_core::event::Action::Applied { .. })).unwrap();
+        (p.event, t.plans_about(p.step_targets()[0]).len())
+    });
+    assert_eq!(slides, 1);
+    b.ask(Box::leak(format!("carry-out-{plan}").into_boxed_str()));
+    b.fill("stain-0-1-target", "TMEM119");
+    b.ok();
+    b.read(|s| {
+        let t = s.active().find(|t| t.counted).unwrap();
+        let stained: Vec<_> = t.nodes.iter().filter(|n| n.stains().iter().any(|x| x.detail.contains("TMEM119"))).collect();
+        assert_eq!(stained.len(), 2);
+        assert!(stained[0].stains()[0].detail.contains("GFAP") && !stained[0].stains()[0].detail.contains("IBA1"));
+    });
+    b.click("to-stain");
+}
+
+#[gpui_kit::test]
+fn a_run_is_made_from_ticked_cdna_and_a_planned_one_done(cx: &mut TestAppContext) {
+    let mut b = Bench::open(cx, true);
+    b.click("nav-samples");
+    b.click("kind-cdna");
+    b.click("tick-all");
+    b.ask("run-ticked");
+    b.fill("track-name", "Third run");
+    b.fill("field-targets", "ICP0");
+    b.press("input-CD-0001");
+    b.ok();
+    assert_eq!(
+        b.read(|s| (s.screen, s.selected().map(|(t, n)| (t.name.clone(), n.inputs.len())).unwrap())),
+        (Screen::Tracking, ("Third run".into(), 6))
+    );
+    select(&mut b, |n| n.kind == "qpcr_run" && n.planned);
+    b.ask("do-run");
+    b.press("input-CD-0002");
+    b.ok();
+    assert_eq!(b.read(|s| s.selected().map(|(_, n)| (n.planned, n.inputs.len())).unwrap()), (false, 6));
+    // Through the New dialog, with another type of graph.
+    b.ask("new-track");
+    b.pick("track-kind", 2);
+    b.press("ok");
+    b.run(|w, _| assert!(w.within("dialog").try_find("error").is_some(), "it has no name"));
+}
+
+#[gpui_kit::test]
+fn things_are_found_on_three_levels(cx: &mut TestAppContext) {
+    use labtrack_core::query::{Filter, Having, Op, Part, save};
+    let mut b = Bench::open(cx, true);
+    // The list, by graph type.
+    let shell = b.shell.clone();
+    b.run(|_, cx| shell.update(cx, |s, cx| s.show_graph_kind(Some("qpcr".into()), cx)));
+    assert_eq!(b.read(|s| s.selected().unwrap().0.kind.clone()), "qpcr");
+    b.run(|_, cx| shell.update(cx, |s, cx| s.show_graph_kind(None, cx)));
+    // The graph.
+    select(&mut b, |n| n.label == "Dose plate");
+    b.click("filter");
+    b.run(|w, cx| {
+        w.click("filter-codes", cx);
+        w.input("RL-1 to RL-3", cx);
+    });
+    b.run(|_, _| ());
+    let track = b.read(|s| s.track.unwrap());
+    b.run(|_, cx| {
+        let s = shell.read(cx);
+        let f = s.filter.read(track, cx).unwrap();
+        assert_eq!(labtrack_core::query::find(&s.store, &f).unwrap().len(), 3);
+    });
+    b.click("filter"); // closed: all of it again
+    b.run(|_, cx| assert!(shell.read(cx).filter.read(track, cx).unwrap().is_empty()));
+    // Everything: a saved search comes back as it was, into the inputs.
+    let part = |key: &str, op, value: &str| Part { key: key.into(), op, value: value.into() };
+    let f = Filter {
+        kinds: vec!["cdna".into()],
+        conditions: vec![Having {
+            condition: "virus_infection".into(),
+            parts: vec![part("strain", Op::Is, "17syn+"), part("moi", Op::AtMost, "0.1")],
+            ..Default::default()
+        }],
+        fields: vec![part("rna", Op::AtLeast, "100")],
+        ..Default::default()
+    };
+    b.run(|_, cx| shell.update(cx, |s, _| save(&s.store, "17 cDNA", Some(f.clone())).unwrap()));
+    b.click("nav-search");
+    b.click(("saved", 0usize));
+    b.run(|_, cx| assert_eq!(shell.read(cx).search_filter(cx), f));
+    b.click("tick-all");
+    assert_eq!(b.read(|s| s.ticked.len()), 4);
+    b.click(("row", 0usize));
+    b.click("show-in-graph");
+    assert_eq!(b.read(|s| (s.screen, s.selected().unwrap().1.kind.clone())), (Screen::Tracking, "cdna".into()));
 }

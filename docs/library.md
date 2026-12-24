@@ -1,6 +1,7 @@
 # The library
 
-What labtrack can track and record is in JSON files, not in the code. The built-in ones are in
+What labtrack can track and record is in files, not in the code: YAML for vessels, samples and graph templates, JSON for conditions
+(LabelForge reads the same ones) and storage units. The built-in ones are in
 [`library/`](../library); the lab's own go in the `library` folder next to its data (Settings > Open the
 library folder), in the same subfolders. A file whose `id` is a built-in's takes its place; any other
 adds to them. Settings > Reload the library reads them again and names any file it can't use.
@@ -26,8 +27,13 @@ records the days itself), and `antibody_stain` has a `secondary`.
 
 ## vessels/
 
-```json
-{ "id": "plate_96", "name": "96-well plate", "prefix": "P", "form": "plate", "rows": 8, "cols": 12 }
+```yaml
+id: plate_96
+name: 96-well plate
+prefix: P
+form: plate
+rows: 8
+cols: 12
 ```
 
 `form`: `dish`, `flask` or `plate`. `prefix`: capital letters, the start of its codes (P-0001). `for`: track kinds it is for
@@ -35,10 +41,22 @@ records the days itself), and `antibody_stain` has a `secondary`.
 
 ## samples/
 
-```json
-{ "id": "dna_lysate", "name": "DNA lysate", "prefix": "DL", "form": "tube", "from": ["vessel"],
-  "takes": "count", "pool": true, "fields": [ { "key": "kit", "label": "Kit" } ] }
+```yaml
+id: dna_lysate
+version: 1
+name: DNA lysate
+prefix: DL
+form: tube
+from: [vessel]
+takes: count
+pool: true
+fields:
+  - {key: kit, label: Kit}
 ```
+
+A sample can be taken once a graph template lists it. When its fields change, give it the next `version` and keep the old file
+(`dna_lysate@1.yaml`, `dna_lysate@2.yaml`; the names of files don't matter): samples made before keep their fields, and each version has
+its own table.
 
 | Setting | |
 | --- | --- |
@@ -53,7 +71,7 @@ records the days itself), and `antibody_stain` has a `secondary`.
 | `stored` | `false`: not a thing kept somewhere (an image) |
 | `stain` | the condition that says how it is stained |
 | `regions` | parts stained apart (`Left`, `Middle`, `Right`) |
-| `form` | its picture: `tube`, `block`, `slide`, `coverslip`, `image` |
+| `form` | its picture: `tube`, `block`, `slide`, `coverslip`, `image`, `run` |
 | `fields` | as in a condition |
 
 The staining sheet is a table when the `stain` condition has the shape of LabelForge's panel: `sections`, each with
@@ -71,10 +89,31 @@ The lab's freezers, fridges and tanks; none is built in. Settings > Add a storag
 
 `temperature` is in °C. What was stored before a unit changed keeps the name and temperature it had then.
 
-## tracks/
+## graphs/
 
-What a tracking graph is of. `counted`: things are counted (organoids). `age`: it has an age in days. `passages`: it has passage
-numbers. `about`: conditions asked for at the start. `vessel`: the one offered first.
+A graph template: what a graph is of, and the steps it can take.
+
+```yaml
+id: culture
+version: 3
+name: Cell culture
+passages: true
+about: [cell_line, cell_type]
+vessel: flask_t75
+steps: [coverslip@1, rna_lysate@1, cdna@1, dna_lysate@1]
+```
+
+| Setting | |
+| --- | --- |
+| `version` | a graph keeps the version it was started with, as it was then, until someone presses *Update to template v3*. A template that is in use can't be changed under its old number: labtrack says so and keeps the old one |
+| `steps` | samples, by id and version (`cdna@1`; without a number, the latest), or written out in place. None: all that fit |
+| `counted` | things are counted (organoids) |
+| `age`, `passages` | it has an age in days, or passage numbers |
+| `about` | conditions asked for at the start |
+| `vessel` | the one offered first |
+| `starts`, `inputs` | for a run: the sample it is, and the samples of other graphs that go in (`starts: qpcr_run`, `inputs: [cdna]`) |
+
+(Before 0.4 this folder was `tracks/`; files there are still read.)
 
 ## recap.json
 

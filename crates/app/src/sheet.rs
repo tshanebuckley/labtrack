@@ -7,7 +7,7 @@ use crate::shell::{Screen, Shell};
 #[allow(unused_imports)]
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme, Sizable, WindowExt,
+    ActiveTheme, Disableable, Selectable, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     date_picker::{DatePicker, DatePickerState},
@@ -16,10 +16,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use labtrack_core::condition::{Condition, FieldKind};
+use labtrack_core::condition::{Condition, FieldKind, items, text};
 use labtrack_core::event::{Action, Class, Place, Target, moment, time_now};
 use labtrack_core::library::{Form, Library, Sample, StorageUnit, Takes};
-use labtrack_core::make::{self, Entry, NewVessel, Passage, Put, Start, Take};
+use labtrack_core::make::{self, Changes, Entry, Mode, NewVessel, Passage, Put, Run, Start, Take};
 use labtrack_core::{Error, Record};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,6 +44,26 @@ pub enum Ask {
     Reopen,
     /// A new storage unit, or the one to change.
     Unit(Option<String>),
+    /// Do what was planned.
+    CarryOut(Uuid),
+    /// A run (of this kind) with these samples in it.
+    Run(String, Vec<Uuid>),
+    /// The planned run is done.
+    RunDone,
+    /// Move the graph to another version of its template.
+    Retemplate(u32),
+}
+
+/// A sample that can go into a run.
+#[derive(Clone)]
+struct RunInput {
+    track: Uuid,
+    node: Uuid,
+    kind: String,
+    planned: bool,
+    code: String,
+    study: String,
+    text: String,
 }
 
 /// Where something is put: a storage unit (or a new one, added here), the box and a position.
@@ -109,7 +129,28 @@ enum What {
         label: Entity<InputState>,
         place: PlaceInputs,
         pooled: bool,
+        last: bool,
     },
+    CarryOut {
+        plan: Uuid,
+        says: String,
+        /// How many, where they are counted: node, its code and what it is.
+        counts: Vec<(Uuid, String, Entity<InputState>)>,
+        table: Option<StainTable>,
+        form: Option<Entity<RecordForm>>,
+        /// Where it is put, and whether that has to be said.
+        place: Option<(PlaceInputs, bool)>,
+    },
+    Run {
+        kind: String,
+        /// The kinds of sample that go in.
+        inputs: Vec<String>,
+        name: Option<Entity<InputState>>,
+        form: Entity<RecordForm>,
+        find: Entity<InputState>,
+        chosen: BTreeSet<Uuid>,
+    },
+    Retemplate(u32),
     Withdraw(Uuid),
     Count(Entity<InputState>),
     Store(PlaceInputs),
@@ -147,6 +188,10 @@ pub struct Sheet {
     time: Entity<InputState>,
     by: Entity<InputState>,
     note: Entity<InputState>,
+    /// It is planned, not done: for the date and time given. `only`: what it is about is itself planned.
+    planned: bool,
+    only_planned: bool,
+    inputs: Vec<RunInput>,
     pub error: Option<String>,
 }
 
@@ -242,6 +287,25 @@ impl StainTable {
         table.add(window, cx);
         Some(table)
     }
+    /// With a sheet's values in it, to change them.
+    fn fill(&mut self, record: &Record, window: &mut Window, cx: &mut App) {
+        let name = text(record, "name").to_string();
+        self.name.update(cx, |s, cx| s.set_value(name, window, cx));
+        let sections = items(record, &self.keys[0]);
+        for r in 0..self.regions.len() {
+            let section = sections.iter().find(|s| text(s, &self.keys[1]) == self.regions[r]);
+            self.on[r] = section.is_some();
+            for (n, stain) in section.map(|s| items(s, &self.keys[2])).unwrap_or_default().iter().enumerate() {
+                while self.stains.len() <= n {
+                    self.add(window, cx);
+                }
+                for (field, state) in self.stain.fields().iter().zip(&self.stains[n][r]) {
+                    let v = text(stain, &field.key).to_string();
+                    state.update(cx, |s, cx| s.set_value(v, window, cx));
+                }
+            }
+        }
+    }
     fn add(&mut self, window: &mut Window, cx: &mut App) {
         let one = |window: &mut Window, cx: &mut App| {
             self.stain.fields().iter().map(|f| text_input("", &example(f.placeholder.as_deref()), window, cx)).collect()
@@ -313,6 +377,10 @@ impl Shell {
             Ask::Reopen => ("Reopen the study", "Reopen it"),
             Ask::Unit(None) => ("Add a storage unit", "Add it"),
             Ask::Unit(Some(_)) => ("Change a storage unit", "Save"),
+            Ask::CarryOut(_) => ("Record what was planned", "Record it"),
+            Ask::Run(..) => ("New run", "Record the run"),
+            Ask::RunDone => ("Record the planned run", "Record the run"),
+            Ask::Retemplate(_) => ("Update the graph template", "Update it"),
         };
         let track = selected.map(|(t, _)| t.id).unwrap_or_default();
         let track_kind = selected.map(|(t, _)| t.kind.clone()).unwrap_or_default();
@@ -322,8 +390,9 @@ impl Shell {
         let next_passage = selected.and_then(|(_, n)| n.passage).map(|p| p + 1);
         let from = selected.map(|(_, n)| if n.class == Class::Vessel { "vessel".to_string() } else { n.kind.clone() }).unwrap_or_default();
         let about = match (&ask, selected) {
-            (Ask::Start | Ask::Unit(_), _) | (_, None) => String::new(),
-            (Ask::Complete | Ask::Reopen, Some((t, _))) => t.name.clone(),
+            (Ask::Start | Ask::Unit(_) | Ask::Run(..), _) | (_, None) => String::new(),
+            (Ask::Complete | Ask::Reopen | Ask::RunDone | Ask::Retemplate(_), Some((t, _))) => t.name.clone(),
+            (Ask::CarryOut(_), Some((t, _))) => t.name.clone(),
             (Ask::Stain(slides), _) => {
                 slides.iter().filter_map(|(t, n)| Some(self.store.track(*t)?.node(*n)?.code.clone())).collect::<Vec<_>>().join(", ")
             }
@@ -356,10 +425,54 @@ impl Shell {
             .map(|(t, _)| t.nodes.iter().filter(|n| n.class == Class::Vessel && n.active()).map(|n| n.code.clone()).collect())
             .unwrap_or_default();
         let vessels_there = lib.vessels_for(&track_kind).first().map(|v| v.id.clone()).unwrap_or_default();
+        // What can go into runs, of the studies going on.
+        let mut run_inputs: Vec<RunInput> = vec![];
+        for t in self.active() {
+            for n in t.ahead().nodes.iter().map(|n| t.node(n.id).unwrap_or(n)).filter(|n| n.active()) {
+                if lib.tracks.iter().any(|k| k.inputs.contains(&n.kind)) {
+                    run_inputs.push(RunInput {
+                        track: t.id,
+                        node: n.id,
+                        kind: n.kind.clone(),
+                        planned: n.planned,
+                        code: n.code.clone(),
+                        study: t.name.clone(),
+                        text: [labtrack_core::report::row(t.ahead(), n).conditions, n.detail.clone()]
+                            .into_iter()
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                    });
+                }
+            }
+        }
+        run_inputs.sort_by(|a, b| (&a.study, &a.code).cmp(&(&b.study, &b.code)));
+        let only_planned = selected.is_some_and(|(_, n)| n.planned) && matches!(ask, Ask::Apply | Ask::Passage | Ask::Take(_));
         let what = match ask {
             Ask::Start => {
                 let Some(kind) = lib.tracks.first().map(|k| k.id.clone()) else { return };
-                Sheet::start(&lib, &kind, window, cx)
+                Sheet::start(&lib, &kind, &[], window, cx)
+            }
+            Ask::Run(kind, nodes) => Sheet::start(&lib, &kind, &nodes, window, cx),
+            Ask::RunDone => {
+                let Some((t, n)) = self.selected() else { return };
+                let fields = lib.sample_version(&n.kind, n.version).map(|s| s.fields.clone()).unwrap_or_default();
+                let kinds = lib.template(&t.kind, t.template).map(|k| k.inputs.clone()).unwrap_or_default();
+                let (kind, record) = (t.kind.clone(), n.fields.clone());
+                let chosen = n.inputs.iter().map(|l| l.node).collect();
+                What::Run {
+                    kind,
+                    inputs: kinds,
+                    name: None,
+                    form: RecordForm::filled(fields, &record, lib.clone(), window, cx),
+                    find: text_input("", "Find a code, study, condition…", window, cx),
+                    chosen,
+                }
+            }
+            Ask::Retemplate(version) => What::Retemplate(version),
+            Ask::CarryOut(plan) => {
+                let Some(what) = self.carry_out(plan, window, cx) else { return };
+                what
             }
             Ask::Passage => {
                 let kind = selected
@@ -375,7 +488,8 @@ impl Shell {
                 What::Apply { form: RecordForm::new(c.fields(), lib.clone(), window, cx), condition: c.id }
             }
             Ask::Take(first) => {
-                let mut choices: Vec<Sample> = lib.samples_from(&from, &track_kind).into_iter().cloned().collect();
+                let template = self.selected().and_then(|(t, _)| lib.template(&t.kind, t.template));
+                let mut choices: Vec<Sample> = template.map(|k| k.samples_from(&from)).unwrap_or_default().into_iter().cloned().collect();
                 if let Some((t, _)) = self.selected() {
                     choices.retain(|s| !s.coverslip || targets.iter().all(|x| t.spot(x).is_some_and(|s| s.coverslip)));
                 }
@@ -387,6 +501,7 @@ impl Shell {
                     label: text_input("", "", window, cx),
                     place: PlaceInputs::new(None, window, cx),
                     pooled: false,
+                    last: false,
                     sample,
                     choices,
                 }
@@ -419,9 +534,14 @@ impl Shell {
             }
         };
         let by = value(&self.initials, cx);
+        // What is done to something planned can't be before it.
+        let due = self.selected().filter(|_| only_planned).map(|(_, n)| n.created);
+        let date = due.map_or(chrono::Local::now().date_naive(), |d| d.date);
+        let time = due.and_then(|d| d.time()).unwrap_or_else(time_now);
         let width = match &what {
             What::Stain { .. } => 980.,
-            What::Start { .. } | What::Passage { .. } => 860.,
+            What::Start { .. } | What::Passage { .. } | What::Run { .. } => 860.,
+            What::CarryOut { table: Some(_), .. } => 980.,
             _ => 620.,
         };
         let sheet = Sheet {
@@ -434,10 +554,13 @@ impl Shell {
             there,
             counted,
             boxes,
-            time: text_input(&time_now(), "14:30", window, cx),
-            date: date_input(Some(chrono::Local::now().date_naive()), window, cx),
+            time: text_input(&time, "14:30", window, cx),
+            date: date_input(Some(date), window, cx),
             by: text_input(&by, "Initials", window, cx),
             note: text_input("", "", window, cx),
+            planned: only_planned,
+            only_planned,
+            inputs: run_inputs,
             error: None,
         };
         let sheet = cx.new(|_| sheet);
@@ -478,9 +601,67 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// The dialog to do what was planned: its values, to change what was done otherwise.
+    fn carry_out(&self, plan: Uuid, window: &mut Window, cx: &mut App) -> Option<What> {
+        let lib = &self.lib;
+        let t = self.store.track(self.track?)?;
+        let p = t.plans.iter().find(|p| p.event == plan)?;
+        let event = t.events.iter().find(|e| e.id == plan)?;
+        let (mut counts, mut table, mut form, mut place) = (vec![], None, None, None);
+        match &p.step {
+            Action::Applied { condition, record, stain, targets, .. } => {
+                if *stain {
+                    let kind = targets.first().and_then(|x| lib.sample(&t.node_or_planned(x.node)?.kind));
+                    table = StainTable::new(lib, condition, kind.map(|k| k.regions.clone()).unwrap_or_default(), window, cx);
+                }
+                match &mut table {
+                    Some(table) => table.fill(record, window, cx),
+                    None => form = Some(RecordForm::filled(lib.condition(condition)?.fields(), record, lib.clone(), window, cx)),
+                }
+            }
+            Action::Derived { nodes, .. } => {
+                for n in nodes {
+                    let count = n.wells.first().and_then(|w| w.count).or(n.from.first().and_then(|s| s.taken)).or(n.count);
+                    if let Some(c) = count {
+                        let each = if !n.wells.is_empty() {
+                            " in each well"
+                        } else if n.from.len() > 1 {
+                            " from each"
+                        } else {
+                            ""
+                        };
+                        counts.push((n.id, format!("{} {}{each}", n.code, n.kind_name), text_input(&c.to_string(), "", window, cx)));
+                    }
+                }
+                let first = nodes.first()?;
+                if let Some(s) = lib.sample_version(&first.kind, first.version).filter(|_| first.class == Class::Sample) {
+                    if !s.fields.is_empty() {
+                        form = Some(RecordForm::filled(s.fields.clone(), &first.fields, lib.clone(), window, cx));
+                    }
+                    place = s.stored.then(|| (PlaceInputs::new(None, window, cx), s.frozen));
+                }
+            }
+            _ => {}
+        }
+        Some(What::CarryOut { plan, says: labtrack_core::report::says(t, event), counts, table, form, place })
+    }
+}
+
 impl Sheet {
-    fn start(lib: &Rc<Library>, kind: &str, window: &mut Window, cx: &mut App) -> What {
+    /// A new graph: of a culture, or a run with samples of others.
+    fn start(lib: &Rc<Library>, kind: &str, chosen: &[Uuid], window: &mut Window, cx: &mut App) -> What {
         let k = lib.track(kind).cloned().unwrap_or_default();
+        if let Some(s) = k.starts.as_deref().and_then(|s| k.sample(s)) {
+            return What::Run {
+                form: RecordForm::new(s.fields.clone(), lib.clone(), window, cx),
+                name: Some(text_input("", "e.g. ICP27 in both models", window, cx)),
+                find: text_input("", "Find a code, study, condition…", window, cx),
+                chosen: chosen.iter().copied().collect(),
+                inputs: k.inputs.clone(),
+                kind: k.id.clone(),
+            };
+        }
         let about = k
             .about
             .iter()
@@ -511,11 +692,13 @@ impl Sheet {
                 moment(date, &value(&self.time, cx))?
             }
         };
-        let entry = Entry { at, by: value(&self.by, cx), note: value(&self.note, cx) };
+        let mode = if self.planned && self.can_be_planned() { Mode::Planned } else { Mode::Done };
+        let entry = Entry { at, by: value(&self.by, cx), note: value(&self.note, cx), mode };
+        let done = if mode == Mode::Planned { "Planned" } else { "Made" };
         let (track, targets, lib) = (self.track, self.targets.clone(), self.lib.clone());
         let store = &mut shell.store;
         let codes = |store: &labtrack_core::store::Store, ids: &[Uuid]| {
-            ids.iter().filter_map(|i| Some(store.track(track)?.node(*i)?.code.clone())).collect::<Vec<_>>().join(", ")
+            ids.iter().filter_map(|i| Some(store.track(track)?.node_or_planned(*i)?.code.clone())).collect::<Vec<_>>().join(", ")
         };
         Ok(match &self.what {
             What::Start { kind, name, day, about, vessels } => {
@@ -537,26 +720,75 @@ impl Sheet {
             What::Passage { vessels, used_up } => {
                 let to = vessels.iter().map(|v| v.read(cx)).collect::<Result<_, _>>()?;
                 let made = make::passage(store, &lib, track, entry, Passage { from: targets, to, used_up: *used_up })?;
-                format!("Made {}", codes(store, &made))
+                format!("{done} {}", codes(store, &made))
             }
             What::Apply { condition, form } => {
                 let record = form.read(cx).record(cx);
                 make::apply(store, &lib, track, entry, condition, record, targets)?;
-                format!("{} applied to {}", lib.condition(condition).map_or("", |c| &c.name), self.about)
+                let how = if mode == Mode::Planned { "planned for" } else { "applied to" };
+                format!("{} {how} {}", lib.condition(condition).map_or("", |c| &c.name), self.about)
             }
-            What::Take { sample, form, count, copies, label, pooled, .. } => {
+            What::Take { sample, form, count, copies, label, pooled, last, .. } => {
                 let form = Take {
                     sample: sample.id.clone(),
                     from: targets,
                     count: number(count, "How many are taken", cx)?,
                     copies: number(copies, "How many", cx)?.unwrap_or(1),
                     pooled: *pooled,
+                    last: *last,
                     label: value(label, cx),
                     fields: form.read(cx).record(cx),
                     place: put,
                 };
                 let made = make::take(store, &lib, track, entry, form)?;
-                format!("Made {}", codes(store, &made))
+                format!("{done} {}", codes(store, &made))
+            }
+            What::CarryOut { plan, counts, table, form, says, .. } => {
+                let mut changes = Changes { place: put, ..Default::default() };
+                for (node, name, count) in counts {
+                    let Some(n) = number(count, name, cx)? else { return Err(Error::Rule(format!("{name}: say how many"))) };
+                    changes.counts.insert(*node, n);
+                }
+                changes.record = table.as_ref().map(|t| t.record(cx)).or(form.as_ref().map(|f| f.read(cx).record(cx)));
+                make::carry_out(store, &lib, track, entry, *plan, changes)?;
+                format!("Done. {says}")
+            }
+            What::Run { kind, name, form, chosen, .. } => {
+                let inputs: Vec<(Uuid, Uuid)> =
+                    self.inputs.iter().filter(|i| chosen.contains(&i.node)).map(|i| (i.track, i.node)).collect();
+                let fields = form.read(cx).record(cx);
+                match name {
+                    Some(name) => {
+                        let id = make::run(store, &lib, entry, Run { kind: kind.clone(), name: value(name, cx), fields, inputs })?;
+                        shell.track = Some(id);
+                        shell.node = shell.store.track(id).and_then(|t| t.nodes.first()).map(|n| n.id);
+                        shell.screen = Screen::Tracking;
+                        shell.ticked.clear();
+                        shell.show_kind(id);
+                        format!("{done} {}", value(name, cx))
+                    }
+                    None => {
+                        // (What was planned to go in and is gone since is said so, not left out silently.)
+                        if let Some(gone) = chosen.iter().find(|c| !self.inputs.iter().any(|i| i.node == **c)) {
+                            let code =
+                                shell.selected().and_then(|(_, n)| n.inputs.iter().find(|l| l.node == *gone).map(|l| l.code.clone()));
+                            let code = code.unwrap_or_default();
+                            let gone = *gone;
+                            if let What::Run { chosen, .. } = &mut self.what {
+                                chosen.remove(&gone);
+                            }
+                            return Err(Error::Rule(format!(
+                                "{code} is no longer there (used up, or its study is completed); it was unticked. Record the run again to go on without it."
+                            )));
+                        }
+                        make::run_done(store, &lib, track, entry, fields, &inputs)?;
+                        format!("{} is done", self.about)
+                    }
+                }
+            }
+            What::Retemplate(version) => {
+                make::retemplate(store, &lib, track, entry, *version)?;
+                format!("{} has version {version} of its template", self.about)
             }
             What::Withdraw(applied) => {
                 // Those of the chosen wells that are under it.
@@ -564,7 +796,7 @@ impl Sheet {
                     shell
                         .store
                         .track(track)
-                        .and_then(|k| k.spot(t))
+                        .and_then(|k| if mode == Mode::Planned { k.ahead().spot(t) } else { k.spot(t) })
                         .is_some_and(|s| s.exposures.iter().any(|x| x.event == *applied && x.until.is_none()))
                 };
                 let targets: Vec<Target> = targets.into_iter().filter(under).collect();
@@ -572,7 +804,7 @@ impl Sheet {
                     return Err(Error::Rule("None of what is chosen is under this condition".into()));
                 }
                 make::other(&mut shell.store, track, entry, Action::Withdrawn { applied: *applied, targets })?;
-                format!("Withdrawn: {}", self.about)
+                format!("{} {}", if mode == Mode::Planned { "To be withdrawn:" } else { "Withdrawn:" }, self.about)
             }
             What::Count(count) => {
                 let Some(count) = number(count, "Number of organoids", cx)? else {
@@ -625,7 +857,10 @@ impl Sheet {
                     make::stain(store, &lib, id, entry.clone(), condition, record.clone(), targets)?;
                 }
                 shell.ticked.clear();
-                format!("Stained {}", self.about)
+                if mode == Mode::Planned {
+                    shell.stains = crate::shell::Stains::Planned;
+                }
+                format!("{} {}", if mode == Mode::Planned { "Staining planned for" } else { "Stained" }, self.about)
             }
         })
     }
@@ -634,7 +869,8 @@ impl Sheet {
     fn put(&mut self, shell: &mut Shell, cx: &App) -> Result<Option<Put>, Error> {
         let place = match &mut self.what {
             What::Store(place) => place,
-            What::Take { place, sample, .. } if sample.stored => place,
+            What::Take { place, sample, .. } if sample.stored && !self.planned => place,
+            What::CarryOut { place: Some((place, _)), .. } => place,
             _ => return Ok(None),
         };
         if let Some(new) = &place.adding {
@@ -669,7 +905,7 @@ impl Sheet {
         let unit = crate::form::menu("storage-unit", &now, choices, move |id, window, cx| {
             me.update(cx, |this, cx| {
                 let new = (id == NEW).then(|| UnitInputs::new(&StorageUnit::default(), window, cx));
-                if let What::Store(p) | What::Take { place: p, .. } = &mut this.what {
+                if let What::Store(p) | What::Take { place: p, .. } | What::CarryOut { place: Some((p, _)), .. } = &mut this.what {
                     p.unit = new.is_none().then_some(id);
                     p.adding = new;
                 }
@@ -777,6 +1013,103 @@ impl Sheet {
         }
     }
 
+    fn table(&mut self) -> Option<&mut StainTable> {
+        match &mut self.what {
+            What::Stain { table, .. } | What::CarryOut { table, .. } => table.as_mut(),
+            _ => None,
+        }
+    }
+
+    fn can_be_planned(&self) -> bool {
+        match &self.what {
+            What::Passage { .. } | What::Apply { .. } | What::Take { .. } | What::Stain { .. } | What::Withdraw(_) => true,
+            What::Run { name, .. } => name.is_some(),
+            _ => false,
+        }
+    }
+
+    /// The samples that can go into a run, to tick.
+    fn run_inputs(&self, kinds: &[String], chosen: &BTreeSet<Uuid>, find: &Entity<InputState>, cx: &mut Context<Self>) -> Div {
+        let words = value(find, cx).to_lowercase();
+        let fits = |i: &&RunInput| {
+            let text = format!("{} {} {}", i.code, i.study, i.text).to_lowercase();
+            kinds.contains(&i.kind) && (!i.planned || self.planned) && words.split_whitespace().all(|w| text.contains(w))
+        };
+        let shown: Vec<&RunInput> = self.inputs.iter().filter(fits).collect();
+        let all: Vec<Uuid> = shown.iter().map(|i| i.node).collect();
+        let every = !all.is_empty() && all.iter().all(|n| chosen.contains(n));
+        let lines: Vec<Div> = shown
+            .into_iter()
+            .map(|i| {
+                let node = i.node;
+                let code = if i.planned { format!("{} (planned)", i.code) } else { i.code.clone() };
+                div()
+                    .flex()
+                    .gap_3()
+                    .px_2()
+                    .py_1()
+                    .text_sm()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div().w(px(150.)).flex_none().child(
+                            Checkbox::new(SharedString::from(format!("input-{}", i.code)))
+                                .label(code)
+                                .checked(chosen.contains(&node))
+                                .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                                    if let What::Run { chosen, .. } = &mut this.what {
+                                        if *on {
+                                            chosen.insert(node)
+                                        } else {
+                                            chosen.remove(&node)
+                                        };
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .child(div().w(px(230.)).flex_none().truncate().child(i.study.clone()))
+                    .child(div().flex_1().min_w_0().truncate().child(i.text.clone()))
+            })
+            .collect();
+        let none = lines.is_empty();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(Checkbox::new("inputs-all").label("All").checked(every).on_click(cx.listener(move |this, on: &bool, _, cx| {
+                        if let What::Run { chosen, .. } = &mut this.what {
+                            for n in &all {
+                                if *on {
+                                    chosen.insert(*n)
+                                } else {
+                                    chosen.remove(n)
+                                };
+                            }
+                        }
+                        cx.notify();
+                    })))
+                    .child(div().w(px(280.)).child(Input::new(find).id("find-input").cleanable(true)))
+                    .child(faint(cx).child(format!("{} chosen", chosen.len()))),
+            )
+            .child(
+                div()
+                    .id("inputs")
+                    .max_h(px(230.))
+                    .overflow_y_scroll()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .when(none, |d| d.child(faint(cx).p_3().child("Nothing here yet. Make cDNA from an RNA lysate first.")))
+                    .children(lines),
+            )
+    }
+
     fn stain_table(&self, t: &StainTable, cx: &mut Context<Self>) -> Div {
         let border = cx.theme().border;
         let cell = |w: Option<f32>| {
@@ -789,7 +1122,7 @@ impl Sheet {
             let heads = t.regions.iter().enumerate().map(|(i, r)| {
                 let tick = Checkbox::new(SharedString::from(format!("region-{i}"))).label(region_letter(r)).checked(t.on[i]).on_click(
                     cx.listener(move |this, on: &bool, _, cx| {
-                        if let What::Stain { table: Some(t), .. } = &mut this.what {
+                        if let Some(t) = this.table() {
                             t.on[i] = *on;
                         }
                         cx.notify();
@@ -834,7 +1167,7 @@ impl Sheet {
                             .outline()
                             .label(if single { "Add another stain" } else { "Add another stain to each" })
                             .on_click(cx.listener(|this, _, window, cx| {
-                                if let What::Stain { table: Some(t), .. } = &mut this.what {
+                                if let Some(t) = this.table() {
                                     t.add(window, cx);
                                 }
                                 cx.notify();
@@ -843,7 +1176,7 @@ impl Sheet {
                     .when(!single, |d| {
                         d.child(Button::new("copy-first").small().outline().label("Copy the first column to the others").on_click(
                             cx.listener(|this, _, window, cx| {
-                                if let What::Stain { table: Some(t), .. } = &this.what {
+                                if let Some(t) = this.table() {
                                     t.copy_first(window, cx);
                                 }
                             }),
@@ -868,7 +1201,7 @@ impl Render for Sheet {
                 let kinds = self.lib.tracks.iter().map(|t| (t.id.clone(), t.name.clone())).collect();
                 let choose = crate::form::menu("track-kind", &k.name, kinds, move |id, window, cx| {
                     me.update(cx, |this, cx| {
-                        this.what = Sheet::start(&this.lib, &id, window, cx);
+                        this.what = Sheet::start(&this.lib, &id, &[], window, cx);
                         this.error = None;
                         cx.notify();
                     })
@@ -928,7 +1261,7 @@ impl Render for Sheet {
                     .child(form.clone())
                     .when(ends, |d| d.child(faint(cx).child("Ends the one before it, at the time below.")))
             }
-            What::Take { sample, choices, form, count, copies, label, place, pooled } => {
+            What::Take { sample, choices, form, count, copies, label, place, pooled, last } => {
                 let buttons: Vec<Button> = choices
                     .iter()
                     .map(|s| {
@@ -936,7 +1269,8 @@ impl Render for Sheet {
                         let button = Button::new(SharedString::from(format!("sample-{id}"))).small().label(s.name.clone());
                         let button = if on { button.primary() } else { button.outline() };
                         button.on_click(cx.listener(move |this, _, window, cx| {
-                            let Some(s) = this.lib.sample(&id).cloned() else { return };
+                            let What::Take { choices, .. } = &this.what else { return };
+                            let Some(s) = choices.iter().find(|s| s.id == id).cloned() else { return };
                             let fields = RecordForm::new(s.fields.clone(), this.lib.clone(), window, cx);
                             if let What::Take { sample, form, .. } = &mut this.what {
                                 (*sample, *form) = (s, fields);
@@ -980,7 +1314,17 @@ impl Render for Sheet {
                             })
                             .child(labelled("Label (optional)", Input::new(label).id("sample-label"), cx).w(px(180.)).flex_grow(1.)),
                     )
-                    .when(sample.stored, |d| d.child(self.place(place, sample.frozen, cx)))
+                    .when(sample.stored && !self.planned, |d| d.child(self.place(place, sample.frozen, cx)))
+                    .when(sample.takes == Takes::None && !sample.from.iter().any(|f| f == "vessel"), |d| {
+                        d.child(Checkbox::new("last").label("Nothing is left of the source: it is used up").checked(*last).on_click(cx.listener(
+                            |this, on: &bool, _, cx| {
+                                if let What::Take { last, .. } = &mut this.what {
+                                    *last = *on;
+                                }
+                                cx.notify();
+                            },
+                        )))
+                    })
                     .when(several && sample.pool, |d| {
                         d.child(Checkbox::new("pooled").label("Pool all the wells into one").checked(*pooled).on_click(cx.listener(
                             |this, on: &bool, _, cx| {
@@ -992,6 +1336,58 @@ impl Render for Sheet {
                         )))
                     })
                     .child(form.clone())
+            }
+            What::CarryOut { says, counts, table, form, place, .. } => div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(faint(cx).child(says.clone()))
+                .when(!counts.is_empty(), |d| {
+                    d.child(div().flex().flex_wrap().gap_3().children(
+                        counts.iter().enumerate().map(|(i, (_, name, count))| {
+                            labelled(format!("{name} *"), Input::new(count).id(("carried", i)), cx).w(px(230.))
+                        }),
+                    ))
+                })
+                .children(place.as_ref().map(|(p, needed)| self.place(p, *needed, cx)))
+                .children(table.as_ref().map(|t| self.stain_table(t, cx)))
+                .children(form.clone())
+                .child(faint(cx).child("Change what was done otherwise. The plan stays readable in the history.")),
+            What::Run { kind, inputs, name, form, find, chosen } => {
+                let k = self.lib.track(kind).cloned().unwrap_or_default();
+                let kinds = self.lib.tracks.iter().map(|t| (t.id.clone(), t.name.clone())).collect();
+                let choose = crate::form::menu("track-kind", &k.name, kinds, move |id, window, cx| {
+                    me.update(cx, |this, cx| {
+                        this.what = Sheet::start(&this.lib, &id, &[], window, cx);
+                        this.error = None;
+                        cx.notify();
+                    })
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .when_some(name.clone(), |d, name| {
+                        d.child(
+                            div()
+                                .flex()
+                                .gap_3()
+                                .child(labelled("What is tracked", choose, cx).w(px(160.)))
+                                .child(labelled("Name *", Input::new(&name).id("track-name"), cx).flex_1()),
+                        )
+                    })
+                    .child(form.clone())
+                    .child(div().font_semibold().child("What goes in"))
+                    .child(self.run_inputs(inputs, chosen, find, cx))
+            }
+            What::Retemplate(version) => {
+                let new = self.lib.template(&self.track_kind, *version).map(|k| k.samples().map(|s| s.name.clone()).collect::<Vec<_>>());
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(format!("The graph gets version {version} of its template. What is recorded stays as it is."))
+                    .child(faint(cx).child(format!("Then it can have: {}.", new.unwrap_or_default().join(", "))))
             }
             What::Withdraw(_) => div().child("It ends at the time below; how long it was applied is kept."),
             What::Count(count) => div().child(labelled("Number of organoids there now *", Input::new(count).id("counted"), cx).w(px(220.))),
@@ -1033,6 +1429,17 @@ impl Render for Sheet {
         };
         let correcting = matches!(self.what, What::Void(_));
         let unit = matches!(self.what, What::Unit(_));
+        let plannable = self.can_be_planned();
+        let planned = self.planned && plannable;
+        let choose = |id: &'static str, name: &str, on: bool| {
+            Button::new(id).small().label(name.to_string()).selected(planned == on).disabled(self.only_planned).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.planned = on;
+                    cx.notify();
+                },
+            ))
+        };
+        let when = div().flex().gap_1().child(choose("is-done", "Done", false)).child(choose("is-planned", "Planned", true));
         let note = match &self.what {
             What::Note => "Note *",
             What::Void(_) => "Why *",
@@ -1055,12 +1462,23 @@ impl Render for Sheet {
                         .pt_3()
                         .border_t_1()
                         .border_color(cx.theme().border)
+                        .when(plannable, |d| d.child(labelled("It is", when, cx)))
                         .when(!correcting, |d| {
-                            d.child(labelled("Date *", DatePicker::new(&self.date).w_full(), cx).w(px(150.)))
-                                .child(labelled("Time *", Input::new(&self.time).id("time"), cx).w(px(80.)))
+                            d.child(
+                                labelled(if planned { "Planned for *" } else { "Date *" }, DatePicker::new(&self.date).w_full(), cx)
+                                    .w(px(150.)),
+                            )
+                            .child(labelled("Time *", Input::new(&self.time).id("time"), cx).w(px(80.)))
                         })
                         .child(labelled("Initials *", Input::new(&self.by).id("by"), cx).w(px(90.)))
                         .child(labelled(note, Input::new(&self.note).id("note"), cx).flex_1()),
+                )
+            })
+            .when(planned, |d| {
+                d.child(
+                    faint(cx).child(
+                        "A plan changes no counts and uses nothing up. Its codes are given now, and stay when you record it as done.",
+                    ),
                 )
             })
             .when_some(self.error.clone(), |d, e| {

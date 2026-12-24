@@ -3,13 +3,13 @@
 use labtrack_core::plugin::{self, Input, Job, Mark, Outcome, Plugins};
 use std::collections::BTreeMap;
 
-/// The three analyses labtrack carries, installed into a library of their own, as the installer installs them.
+/// The analyses of the modules labtrack carries, installed into a library of their own, as it installs them.
 fn plugins() -> Plugins {
     static WHERE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     let library = WHERE.get_or_init(|| {
         let library = tempfile::tempdir().unwrap().keep();
-        for offered in plugin::carried(&library) {
-            plugin::install_carried(&library, &offered.id, "2026-12-24").unwrap();
+        for id in labtrack_core::module::carried_ids() {
+            labtrack_core::module::install_carried(&library, id, "2026-12-24").unwrap();
         }
         library
     });
@@ -243,8 +243,9 @@ fn bca_follows_a_curve_that_bends() {
 #[test]
 fn an_analysis_that_isnt_one_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().join("plugins/mine");
+    let dir = tmp.path().join("modules/mine");
     std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("module.yaml"), "id: mine\nversion: 1\nname: Mine\n").unwrap();
     std::fs::write(dir.join("plugin.yaml"), "id: mine\nversion: 1\nname: Mine\nroles: [{id: x, name: X}]\n").unwrap();
     std::fs::write(dir.join("analysis.wasm"), b"not a module").unwrap();
     let plugins = Plugins::load(tmp.path());

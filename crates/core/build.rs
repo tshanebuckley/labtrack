@@ -16,7 +16,7 @@ fn main() {
     };
     let commit = git(&["rev-parse", "HEAD"]).unwrap_or_default();
     // Only the analyses matter: a change anywhere else doesn't make the modules a different build.
-    let changed = git(&["status", "--porcelain", "--", "library/plugins"]).unwrap_or_default();
+    let changed = git(&["status", "--porcelain", "--", "library/modules"]).unwrap_or_default();
     println!("cargo:rustc-env=LABTRACK_COMMIT={commit}");
     println!("cargo:rustc-env=LABTRACK_CHANGED={}", !changed.is_empty());
 }

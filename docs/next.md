@@ -25,7 +25,20 @@ What was agreed on 2026-12-24, in this order. (Steps 1 to 3 are 0.4: templates a
 - An empty plate the shape of the run's, counts typed into the wells, Enter to the next.
 - A condition can be shown under another name on a figure; its own words are kept and stay the key.
 
-## 9. Still to do
+## 9. Pinned analyses — done in 0.9
 
-- Installing a plugin from a repository, and saying which version of it an analysis was run with when it is read back.
+- Every analysis pinned to a commit, with git's own hash of the module; an installer that offers them with tickboxes.
+- Every result says what worked it out, for ever; a newer one is noticed and installed on a click, never by itself.
+
+## 10. Modules — done in 0.10
+
+- The nodes of a graph are modules too: conditions, vessels, samples and graph templates travel with the analysis that works
+  them out, in one folder with one pin, moved up together.
+- `core` goes in on a first run, so labtrack works out of the box; the rest are offered.
+- A graph records the commit of every module installed when it was started.
+
+## 11. Still to do
+
 - A figure with several charts in it (fold change beside ΔΔCt), laid out as one file.
+- Signing: a pin to a publisher as well as to a commit, so a module repository can be trusted rather than just named.
+- A release that carries the modules beside the binary rather than inside it, so one can be replaced without a new build.

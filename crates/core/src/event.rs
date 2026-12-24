@@ -128,6 +128,11 @@ pub enum Action {
         /// The version of the graph template. None: before labtrack 0.4, which had one (version 1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         template: Option<u32>,
+        /// What the library held when this graph was started: each installed module by the commit it was pinned
+        /// to. A node of this graph can be traced to the definitions it was made under, however they move on.
+        /// Empty for a graph started before labtrack 0.10, or where a module isn't pinned.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        modules: BTreeMap<String, String>,
         /// Planned for then (a qPCR run): it hasn't happened until a `Done`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         due: Option<DateTime<FixedOffset>>,

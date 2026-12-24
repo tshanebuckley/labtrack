@@ -1,0 +1,7 @@
+id: plaque
+version: 1
+name: Plaque assay
+description: >-
+  Plaque assays: the plate as a graph of its own with supernatants on it, and the analysis that turns counted
+  plaques into infectious units per millilitre.
+needs: [core]

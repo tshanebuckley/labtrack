@@ -572,9 +572,10 @@ impl Shell {
         div().flex().size_full().child(list).child(div().flex_1().min_h_0().overflow_y_scrollbar().child(main)).into_any_element()
     }
 
-    /// Nothing installed: what labtrack carries, each to be left in or out, and where others come from.
+    /// No analysis installed: the modules labtrack carries that hold one, each to be left in or out.
     fn offer_analyses(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let carried = labtrack_core::plugin::carried(&self.folder.join("library"));
+        let carried: Vec<labtrack_core::module::Offered> =
+            labtrack_core::module::carried(&self.folder.join("library")).into_iter().filter(|o| o.holds.contains("an analysis")).collect();
         if self.work.wanted.is_empty() {
             self.work.wanted = carried.iter().map(|o| o.id.clone()).collect();
         }
@@ -606,7 +607,8 @@ impl Shell {
                             .flex_col()
                             .gap_1()
                             .child(div().font_weight(FontWeight::MEDIUM).child(SharedString::from(format!("{} v{}", o.name, o.version))))
-                            .child(faint(cx).text_size(px(12.)).child(SharedString::from(o.description.clone()))),
+                            .child(faint(cx).text_size(px(12.)).child(SharedString::from(o.description.clone())))
+                            .child(faint(cx).text_size(px(11.)).child(SharedString::from(format!("Holds {}", o.holds)))),
                     )
             })
             .collect();
@@ -619,7 +621,7 @@ impl Shell {
             .gap_3()
             .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child("Analyses"))
             .child(faint(cx).child(
-                "None are installed yet. labtrack carries these three; leave out any you don't want. Each is pinned to the commit it came from, and every result says which one worked it out.",
+                "None are installed yet. labtrack carries these; leave out any you don't want. Each brings its plate and its graph template with it, is pinned to the commit it came from, and every result says which one worked it out.",
             ))
             .children(rows)
             .child(

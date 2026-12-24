@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "treatment",
+  "order": 2,
   "name": "Treatment",
   "description": "One or more agents given together (e.g. 5BVdU + IFN-alpha). labtrack keeps the day it was applied and withdrawn itself; the date fields here are for LabelForge's labels.",
   "kind": "set",

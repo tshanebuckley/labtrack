@@ -1,10 +1,20 @@
 # The library
 
 What labtrack can track and record is in files, not in the code: YAML for vessels, samples and graph templates, JSON for conditions
-(LabelForge reads the same ones) and storage units. The built-in ones are in
-[`library/`](../library); the lab's own go in the `library` folder next to its data (Settings > Open the
-library folder), in the same subfolders. A file whose `id` is a built-in's takes its place; any other
-adds to them. Settings > Reload the library reads them again and names any file it can't use.
+(LabelForge reads the same ones) and storage units.
+
+Most of them arrive in **modules**: folders of related files, each pinned to one commit and installed under
+`library/modules/<id>/` (Settings > Modules). The ones labtrack carries are in [`library/modules/`](../library/modules) —
+`core`, and `qpcr`, `bca` and `plaque` with their analyses. Leave the installed folders to Settings: moving a module up
+replaces its folder.
+
+The lab's own files go in the plain subfolders beside `modules/`, in the `library` folder next to its data (Settings > Open
+the library folder), where nothing overwrites them. A file whose `id` is a module's takes its place; any other adds to it.
+Settings > Reload the library reads them again and names any file it can't use.
+
+A module's own folder holds `module.yaml` (`id`, `name`, `description`, `version`, and `needs`: the modules it is built on),
+any of the subfolders below, and `plugin.yaml` with `analysis.wasm` where it works a plate out. `pin.yaml` beside them is
+written by labtrack and says where the folder came from.
 
 Entries keep their own copy of names and text, so changing the library never changes what was recorded.
 

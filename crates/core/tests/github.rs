@@ -222,7 +222,7 @@ fn everything_travels_and_codes_from_before_stay() {
     // A computer that was used alone, with codes without a tag, and another one like it.
     let mut a = Computer::new(&hub);
     a.store.set("tag", "").unwrap();
-    demo::fill(&mut a.store, &a.lib, a._folder.path()).unwrap();
+    demo::fill(&mut a.store, &mut a.lib, a._folder.path()).unwrap();
     for t in a.store.tracks().iter().map(|t| t.id).collect::<Vec<_>>() {
         sync::share(&a.store, t, Some(Share { repo: REPO.into(), automatic: false })).unwrap();
     }
@@ -245,11 +245,11 @@ fn everything_travels_and_codes_from_before_stay() {
     let mut c = Computer::new(&hub);
     c.store.set("tag", "").unwrap();
     assert!(c.store.duplicates().is_empty());
-    demo::fill(&mut c.store, &c.lib, c._folder.path()).unwrap();
+    demo::fill(&mut c.store, &mut c.lib, c._folder.path()).unwrap();
     assert_eq!(c.store.duplicates().len(), 0);
     let apart = tempfile::tempdir().unwrap().keep();
     let alone = Store::open(&apart.join("t.db")).map(|mut s| {
-        demo::fill(&mut s, &c.lib, &apart).unwrap();
+        demo::fill(&mut s, &mut c.lib, &apart).unwrap();
         s
     });
     c.store.bring_in(alone.unwrap().bundle(None)).unwrap();

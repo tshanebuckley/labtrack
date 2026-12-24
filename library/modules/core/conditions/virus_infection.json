@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "virus_infection",
+  "order": 1,
   "name": "Virus infection",
   "description": "Virus, strain, MOI and time since infection. labtrack keeps the date of infection itself (the day the condition is applied).",
   "kind": "set",

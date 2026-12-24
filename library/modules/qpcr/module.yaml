@@ -1,0 +1,7 @@
+id: qpcr
+version: 1
+name: qPCR
+description: >-
+  qPCR runs: the plate as a graph of its own with cDNA of any study on it, and the analysis that turns Ct values
+  into ΔCt, ΔΔCt and fold change, or into copies from a standard curve.
+needs: [core]

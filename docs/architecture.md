@@ -88,8 +88,16 @@ upgraded; a newer one is refused. Add a step to `MIGRATIONS` to change the schem
 pairing, server or shared file. `vendor/labdomain` is a copy of its Rust crate, so that labtrack builds by itself; once that
 repository is on GitHub, a git dependency with a tag can take its place.
 
+**A module is the unit of what labtrack knows.** Everything a graph is made of — conditions, vessels, samples, graph templates —
+and the analysis that works its plate out live together in one folder under `library/modules/<id>/`, pinned to one commit
+(`module::Pin`: repository, commit, path and git's own hash of every file) and moved up as one piece. `core` holds the
+vocabulary; `qpcr`, `bca` and `plaque` each hold their run, their template and their analysis, and declare `needs: [core]`.
+`Library::load` reads the installed modules first and the lab's own loose folders after, so a lab's file can replace a
+module's and no upgrade can overwrite it. `Action::TrackStarted` records the commit of every module installed at the time, so
+a node traces to the definitions it was made under.
+
 **An analysis is a plugin, and its answer is an entry.** An analysis is a WebAssembly module with a YAML declaration
-(`library/plugins/<id>/`), run by `wasmi` with a fuel limit and an empty linker: no files, no network, no clock. It is given the
+(`plugin.yaml` and `analysis.wasm` in a module's folder), run by `wasmi` with a fuel limit and an empty linker: no files, no network, no clock. It is given the
 plate as imported, what each cell was marked as, the settings, and the samples that went into the run with their conditions
 (`plugin::Job`); it gives back figures, tables and charts (`plugin::Outcome`), which labtrack draws. Nothing in it can decide
 what is drawn — that keeps a lab's own analysis from needing a new labtrack, and keeps a stray plugin from reaching the data.
@@ -127,8 +135,12 @@ can say which well a cell stands for.
 - **A new kind of entry:** a variant of `event::Action`, what it does in `Track::apply`, its words in
   `report::says`, and a dialog in `app/src/sheet.rs`. Give new fields `#[serde(default)]`, so that older entries can be read.
 - **A new column in the inventory:** `report::Row` and `report::csv`, then `COLUMNS` in `app/src/samples.rs`.
-- **A new kind of sample taken from a vessel:** a YAML file in `library/samples/`, then a new version of each
+- **A new kind of sample taken from a vessel:** a YAML file in its module's `samples/` (or the lab's own `library/samples/`), then a new version of each
   graph template that can take it (`culture@3` and `organoid@3` added `supernatant@1`). Old graphs keep the
   version they started with until they are moved on.
-- **A new analysis:** a folder in `library/plugins/`, or a crate in `plugins/` for one that ships. The declaration says the kinds
-  of cell (`roles`) and what to ask about each (`fields`); `plugins/build.sh` builds the module. Nothing in the app changes.
+- **A new analysis:** `plugin.yaml` and `analysis.wasm` in a module's folder — a new one in `library/modules/`, or a crate in
+  `plugins/` for one that ships. The declaration says the kinds of cell (`roles`) and what to ask about each (`fields`);
+  `plugins/build.sh` builds the module. Nothing in the app changes.
+- **A new module:** a folder under `library/modules/<id>/` with `module.yaml` (id, name, description, version, `needs`) and any
+  of `conditions/`, `vessels/`, `samples/`, `graphs/`, `plugin.yaml`. One carried by labtrack also goes in `library/modules/`
+  in the source; `module::carried` offers it under Settings.

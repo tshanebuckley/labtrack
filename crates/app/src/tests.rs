@@ -22,15 +22,22 @@ impl<'a> Bench<'a> {
         Self::sized(cx, demo, size(px(1440.), px(2600.)))
     }
     fn sized(cx: &'a mut TestAppContext, demo: bool, window_size: gpui_kit::Size<gpui_kit::Pixels>) -> Self {
+        // The real way round: prepare the library folder, then read what its modules hold.
         let folder = tempfile::tempdir().unwrap();
-        let mut lib = Library::built_in();
+        let library = folder.path().join("library");
+        Library::prepare(&library).unwrap();
+        let mut lib = Library::load(&library);
         for unit in labtrack_core::demo::units() {
-            lib.save_unit(&folder.path().join("library"), unit).unwrap();
+            lib.save_unit(&library, unit).unwrap();
         }
         let mut store = Store::open(&folder.path().join("t.db")).unwrap();
         store.set("initials", "SB").unwrap();
         if demo {
-            labtrack_core::demo::fill(&mut store, &lib, &folder.path().join("library")).unwrap();
+            labtrack_core::demo::fill(&mut store, &mut lib, &library).unwrap();
+            lib = Library::load(&library);
+            for unit in labtrack_core::demo::units() {
+                lib.save_unit(&library, unit).unwrap();
+            }
         }
         store.settle(&mut lib).unwrap();
         cx.update(|cx| {
@@ -942,13 +949,13 @@ fn a_condition_can_be_renamed_on_the_figure(cx: &mut TestAppContext) {
 /// A result says what worked it out, and keeps saying it when a newer analysis is installed.
 #[gpui_kit::test]
 fn an_analysis_keeps_the_pin_it_was_worked_out_with(cx: &mut TestAppContext) {
-    use labtrack_core::plugin::{self, Pin};
+    use labtrack_core::module::{self, Pin};
     let mut b = Bench::tall(cx, true);
     b.click("nav-analysis");
-    // The demo installed what labtrack carries, each pinned to the commit labtrack was built from.
-    let pins = b.read(|s| s.work.plugins.all.iter().map(|p| p.pin.clone().unwrap_or_default()).collect::<Vec<_>>());
-    assert_eq!(pins.len(), 3);
-    assert!(pins.iter().all(|p| p.repo == plugin::HOME && p.carried && !p.hash.is_empty()), "{pins:?}");
+    // The demo installed every module labtrack carries, each pinned to the commit it was built from.
+    let pins = b.read(|s| s.lib.modules.all.iter().map(|m| m.pin.clone().unwrap_or_default()).collect::<Vec<_>>());
+    assert_eq!(pins.len(), 4, "core and the three that hold an analysis");
+    assert!(pins.iter().all(|p| p.repo == module::HOME && p.carried && !p.files.is_empty()), "{pins:?}");
 
     let code = b.read(|s| {
         s.store.tracks().iter().flat_map(|t| t.nodes.iter()).find(|n| n.kind == "qpcr_run" && !n.planned).map(|n| n.code.clone()).unwrap()
@@ -961,25 +968,27 @@ fn an_analysis_keeps_the_pin_it_was_worked_out_with(cx: &mut TestAppContext) {
             labtrack_core::analysis::of_node(s.store.track(t).unwrap(), n).last().and_then(|(_, a)| a.pin.clone())
         })
         .expect("a pin");
-    assert_eq!(pin.repo, plugin::HOME);
-    assert_eq!(pin.hash, b.read(|s| s.work.plugins.get("qpcr").unwrap().pin.clone().unwrap().hash));
+    assert_eq!(pin.repo, module::HOME);
+    assert_eq!(pin.files, b.read(|s| s.work.plugins.get("qpcr").unwrap().pin.clone().unwrap().files));
     let (said, behind) = b.read(|s| s.work.ran_with.clone()).unwrap();
     assert!(said.starts_with("qPCR v1") && said.contains(&pin.short()), "{said}");
     assert!(!behind, "it is the one that is installed");
 
     // A newer one goes in. The entry is untouched, and labtrack says the two are not the same.
     let library = b.read(|s| s.folder.join("library"));
-    let (yaml, wasm) = b.read(|s| {
-        let p = s.work.plugins.get("qpcr").unwrap();
-        (std::fs::read_to_string(std::path::Path::new(&p.folder).join("plugin.yaml")).unwrap(), p.wasm.clone())
-    });
+    let folder = library.join("modules/qpcr");
+    let files: Vec<(String, Vec<u8>)> = walk(&folder)
+        .into_iter()
+        .map(|f| (f.strip_prefix(&folder).unwrap().to_string_lossy().replace('\\', "/"), std::fs::read(&f).unwrap()))
+        .filter(|(name, _)| name != "pin.yaml")
+        .collect();
     let moved = Pin {
-        repo: plugin::HOME.into(),
+        repo: module::HOME.into(),
         commit: "b7e4d10ff00ba5eca11ab1ec0ffee00dd15ea5e0".into(),
-        path: "library/plugins/qpcr".into(),
+        path: "library/modules/qpcr".into(),
         ..Default::default()
     };
-    plugin::install(&library, "qpcr", &yaml, &wasm, moved.clone()).unwrap();
+    module::install(&library, "qpcr", &files, moved.clone()).unwrap();
     b.run(|_, _| ());
     let shell = b.shell.clone();
     b.cx.update(|cx| shell.update(cx, |s, cx| s.reload_plugins(cx)));
@@ -1029,4 +1038,55 @@ fn taking_an_analysis_out_leaves_its_results(cx: &mut TestAppContext) {
     b.click("nav-settings");
     b.click("install-bca");
     assert_eq!(b.read(|s| s.work.plugins.all.len()), 3);
+}
+
+/// Every file under a folder, for copying a module about in a test.
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = vec![];
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        match entry.path().is_dir() {
+            true => out.extend(walk(&entry.path())),
+            false => out.push(entry.path()),
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A module carries nodes, not only an analysis: taking it out takes its samples and graph
+/// templates with it, and putting it back brings them back.
+#[gpui_kit::test]
+fn a_module_carries_what_a_graph_is_made_of(cx: &mut TestAppContext) {
+    let mut b = Bench::tall(cx, true);
+    let samples = |b: &mut Bench| b.read(|s| s.lib.samples.iter().map(|v| v.id.clone()).collect::<Vec<_>>());
+    let graphs = |b: &mut Bench| b.read(|s| s.lib.tracks.iter().map(|g| g.id.clone()).collect::<Vec<_>>());
+    assert!(samples(&mut b).contains(&"plaque_run".to_string()), "the plaque module's sample is in the library");
+    assert!(graphs(&mut b).contains(&"plaque".to_string()));
+    // Core's own nodes come from a module too.
+    assert!(samples(&mut b).contains(&"slide".to_string()));
+
+    b.click("nav-settings");
+    b.click("remove-plaque");
+    assert!(!samples(&mut b).contains(&"plaque_run".to_string()), "out with the module");
+    assert!(!b.read(|s| s.folder.join("library/modules/plaque").exists()), "its files are gone");
+    assert!(samples(&mut b).contains(&"slide".to_string()), "core is untouched");
+    // A graph already started on its template keeps that template: the store holds what it started with.
+    assert!(graphs(&mut b).contains(&"plaque".to_string()), "a graph that is using it still renders");
+
+    b.click("install-plaque");
+    assert!(samples(&mut b).contains(&"plaque_run".to_string()), "back with it");
+    assert!(graphs(&mut b).contains(&"plaque".to_string()));
+    // And it is pinned, like any other.
+    let pin = b.read(|s| s.lib.modules.get("plaque").unwrap().pin.clone()).unwrap();
+    assert!(!pin.commit.is_empty(), "pinned to a commit");
+    assert!(!pin.files.is_empty(), "every file hashed");
+}
+
+/// Core cannot be taken out: everything else is built on it.
+#[gpui_kit::test]
+fn core_stays(cx: &mut TestAppContext) {
+    let mut b = Bench::tall(cx, false);
+    b.click("nav-settings");
+    assert!(b.read(|s| s.lib.modules.get("core").is_some()));
+    assert!(labtrack_core::module::remove(&b.read(|s| s.folder.join("library")), "core").is_err(), "it refuses");
 }

@@ -124,7 +124,7 @@ pub fn of_node(track: &Track, node: Uuid) -> Vec<(&crate::event::Event, &Analysi
 /// Whether a newer analysis is installed than the one this was worked out with.
 pub fn is_behind(analysis: &Analysis, now: &crate::plugin::Plugin) -> bool {
     match (&analysis.pin, &now.pin) {
-        (Some(was), Some(is)) => was.commit != is.commit || was.hash != is.hash,
+        (Some(was), Some(is)) => was.commit != is.commit || was.files != is.files,
         // Nothing to compare: say nothing rather than cry wolf.
         _ => false,
     }

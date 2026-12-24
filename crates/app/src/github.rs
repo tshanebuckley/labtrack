@@ -19,7 +19,7 @@ use gpui_kit::*;
 use labdomain::data;
 use labdomain::github::{Error, Info, Repo, Role, token_page};
 use labtrack_core::event::When;
-use labtrack_core::plugin;
+use labtrack_core::module;
 use labtrack_core::state::Track;
 use labtrack_core::sync::{self, Clash, Keep, Known, Share};
 use std::collections::{BTreeMap, HashMap};
@@ -77,7 +77,7 @@ pub struct GitHub {
     /// Files changed on both sides, by repository.
     both: HashMap<String, Vec<String>>,
     /// Analyses whose repository has moved on since they were installed.
-    pub newer: Vec<labtrack_core::plugin::Newer>,
+    pub newer: Vec<labtrack_core::module::Newer>,
     /// How the last look for newer analyses went, and when it was looked.
     pub checked: Option<String>,
     looked: Option<Instant>,
@@ -856,10 +856,10 @@ impl Render for RepoForm {
 }
 
 impl Shell {
-    /// Put in one of the analyses labtrack carries, pinned to the commit labtrack was built from.
+    /// Put in one of the modules labtrack carries, pinned to the commit labtrack was built from.
     pub fn put_plugin_in(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let library = self.folder.join("library");
-        match plugin::install_carried(&library, id, &When::now().date.to_string()) {
+        match module::install_carried(&library, id, &When::now().date.to_string()) {
             Ok(p) => {
                 self.reload_plugins(cx);
                 self.say(format!("{} is in", p.name), window, cx);
@@ -868,10 +868,10 @@ impl Shell {
         }
     }
 
-    /// Take an analysis out. What it worked out stays recorded, pin and all.
+    /// Take a module out. What was recorded under it stays recorded, pins and all.
     pub fn take_plugin_out(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let library = self.folder.join("library");
-        match plugin::remove(&library, id) {
+        match module::remove(&library, id) {
             Ok(()) => {
                 self.reload_plugins(cx);
                 self.say("Taken out; what it worked out is still recorded", window, cx);
@@ -881,14 +881,14 @@ impl Shell {
     }
 
     /// Install the newer one a repository has. The analyses already recorded keep the pin they were run with.
-    pub fn move_plugin_up(&mut self, newer: &plugin::Newer, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn move_plugin_up(&mut self, newer: &module::Newer, window: &mut Window, cx: &mut Context<Self>) {
         let repo = match self.repo(&newer.pin.repo) {
             Ok(r) => r,
             Err(e) => return self.warn(e, window, cx),
         };
         let library = self.folder.join("library");
         let day = When::now().date.to_string();
-        match plugin::install_from(&library, &repo, &newer.pin.path, Some(&newer.commit), &day) {
+        match module::install_from(&library, &repo, &newer.pin.path, Some(&newer.commit), &day) {
             Ok(p) => {
                 let id = newer.id.clone();
                 self.github.newer.retain(|n| n.id != id);
@@ -900,10 +900,10 @@ impl Shell {
         }
     }
 
-    /// Install an analysis from a module repository.
+    /// Install a module from a module repository.
     pub fn add_plugin(&mut self, repo: &str, path: &str, commit: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let got = match self.repo(repo) {
-            Ok(r) => plugin::install_from(&self.folder.join("library"), &r, path, commit, &When::now().date.to_string()),
+            Ok(r) => module::install_from(&self.folder.join("library"), &r, path, commit, &When::now().date.to_string()),
             Err(e) => return self.warn(e, window, cx),
         };
         match got {
@@ -916,14 +916,14 @@ impl Shell {
         }
     }
 
-    /// Ask the module repositories whether any installed analysis has moved on. Reads only; installs nothing.
+    /// Ask the module repositories whether any installed module has moved on. Reads only; installs nothing.
     pub fn check_plugins(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let modules: Vec<String> = sync::repos(&self.store).into_iter().filter(|r| r.role == Role::Modules).map(|r| r.name).collect();
         let (mut newer, mut problems) = (vec![], vec![]);
         for name in &modules {
             match self.repo(name) {
                 Ok(repo) => {
-                    let (found, said) = plugin::look_for_newer(&self.work.plugins, &repo);
+                    let (found, said) = module::look_for_newer(&self.lib.modules, &repo);
                     newer.extend(found);
                     problems.extend(said);
                 }
@@ -931,7 +931,7 @@ impl Shell {
             }
         }
         self.github.checked = Some(match (newer.len(), problems.is_empty()) {
-            (0, true) => "Every analysis is at the newest commit of its repository.".into(),
+            (0, true) => "Every module is at the newest commit of its repository.".into(),
             (0, false) => problems.join("; "),
             (n, true) => format!("{n} to move up."),
             (n, false) => format!("{n} to move up; {}", problems.join("; ")),
@@ -940,9 +940,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// Read the installed analyses again after one went in or out.
+    /// Read the library and its analyses again after a module went in or out: a module holds both.
     pub fn reload_plugins(&mut self, cx: &mut Context<Self>) {
-        self.work.plugins = std::rc::Rc::new(plugin::Plugins::load(&self.folder.join("library")));
+        let _ = self.reload_library();
+        self.work.plugins = std::rc::Rc::new(labtrack_core::plugin::Plugins::of(&self.lib.modules));
         cx.notify();
     }
 }

@@ -318,13 +318,25 @@ impl Repo {
 
     /// Its files now.
     pub fn snapshot(&self) -> Result<Snapshot> {
+        self.files_at(None)
+    }
+
+    /// Its files as they were at one commit, for reading something pinned to it.
+    pub fn snapshot_at(&self, commit: &str) -> Result<Snapshot> {
+        self.files_at(Some(commit))
+    }
+
+    fn files_at(&self, at: Option<&str>) -> Result<Snapshot> {
         let info = self.json("GET", "", None)?;
         let branch = info["default_branch"].as_str().unwrap_or("main").to_string();
-        let head = match self.json("GET", &format!("/git/ref/heads/{}", encoded(&branch)), None) {
-            Ok(r) => r["object"]["sha"].as_str().unwrap_or_default().to_string(),
-            // (An empty repository.)
-            Err(Error::Missing | Error::Moved) => return Ok(Snapshot { branch, ..Default::default() }),
-            Err(e) => return Err(e),
+        let head = match at {
+            Some(commit) => commit.to_string(),
+            None => match self.json("GET", &format!("/git/ref/heads/{}", encoded(&branch)), None) {
+                Ok(r) => r["object"]["sha"].as_str().unwrap_or_default().to_string(),
+                // (An empty repository.)
+                Err(Error::Missing | Error::Moved) => return Ok(Snapshot { branch, ..Default::default() }),
+                Err(e) => return Err(e),
+            },
         };
         let commit = self.json("GET", &format!("/git/commits/{head}"), None)?;
         let tree = commit["tree"]["sha"].as_str().unwrap_or_default().to_string();

@@ -11,7 +11,7 @@ fn main() -> labtrack_core::Result<()> {
     let mut s = Store::open(&path)?;
     let t = Instant::now();
     for _ in 0..60 {
-        demo::fill(&mut s, &lib, &library)?;
+        demo::fill(&mut s, &mut lib, &library)?;
     }
     let all = Filter { kinds: vec!["sample".into()], ..Default::default() };
     let n: usize = s.tracks().iter().map(|t| t.nodes.len()).sum();

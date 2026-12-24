@@ -28,9 +28,19 @@ fn dish(vessel: &str, label: &str, count: u32) -> NewVessel {
     NewVessel { vessel: vessel.into(), label: label.into(), count: Some(count), ..Default::default() }
 }
 
-/// `lib` needs the example lab's `units`. `library` is the lab's library folder: the analyses labtrack carries
-/// are installed into it, as the installer would, so that the demo has the worked-out plates it shows.
-pub fn fill(store: &mut Store, lib: &Library, library: &std::path::Path) -> Result<()> {
+/// `lib` needs the example lab's `units`. `library` is the lab's library folder: every module labtrack carries
+/// is installed into it first, as the installer would, and `lib` is read again from them.
+pub fn fill(store: &mut Store, lib: &mut Library, library: &std::path::Path) -> Result<()> {
+    let day = crate::event::When::now().date.to_string();
+    for id in crate::module::carried_ids() {
+        crate::module::install_carried(library, id, &day)?;
+    }
+    let units = std::mem::take(&mut lib.storage);
+    *lib = Library::load(library);
+    for unit in units {
+        lib.save_unit(library, unit)?;
+    }
+    let lib = &*lib;
     let hsv = |strain: &str| rec(json!({"virus": "Herpes simplex virus 1", "strain": strain, "moi": "0.1"}));
     let acv = rec(json!({"agents": [{"name": "Acyclovir", "conc": "50", "conc_unit": "µM"}]}));
     let medium = |m: &str| rec(json!({"name": m}));
@@ -265,10 +275,6 @@ fn analyse(store: &mut Store, library: &std::path::Path) -> Result<()> {
     use crate::analysis::{self, Marked};
     use crate::plugin::{Mark, Plugins};
     use std::collections::BTreeMap;
-    // The installer's part, done for the demo: the three analyses labtrack carries, pinned as it pins them.
-    for (id, _, _) in crate::plugin::carried(library).iter().map(|o| (o.id.clone(), 0, 0)).collect::<Vec<_>>() {
-        crate::plugin::install_carried(library, &id, &crate::event::When::now().date.to_string())?;
-    }
     let plugins = Plugins::load(library);
     let run_of = |store: &Store, kind: &str| -> Option<(uuid::Uuid, uuid::Uuid)> {
         store.tracks().iter().find_map(|t| t.nodes.iter().find(|n| n.kind == kind && !n.planned).map(|n| (t.id, n.id)))

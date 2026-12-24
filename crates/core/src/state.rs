@@ -16,6 +16,9 @@ pub struct Track {
     pub kind: String,
     /// The version of its graph template.
     pub template: u32,
+    /// What the library held when it was started: each module by the commit it was pinned to. So a node can be
+    /// traced to the definitions it was made under, however they move on afterwards.
+    pub modules: BTreeMap<String, String>,
     pub name: String,
     pub started: NaiveDate,
     pub by: String,
@@ -242,7 +245,7 @@ impl Track {
             refuse!("the plan of {} was carried out; take back what was done instead", known[plan].date);
         }
         let mut live = events.iter().filter(|e| !voided.contains_key(&e.id) && !matches!(e.action, Action::Voided { .. }));
-        let Some((first, Action::TrackStarted { kind, name, day, counted, about, template, due, nodes })) =
+        let Some((first, Action::TrackStarted { kind, name, day, counted, about, template, modules, due, nodes })) =
             live.next().map(|e| (e, &e.action))
         else {
             refuse!("nothing can be dated before the start of its tracking graph");
@@ -251,6 +254,7 @@ impl Track {
             id: first.track,
             kind: kind.clone(),
             template: template.unwrap_or(1),
+            modules: modules.clone(),
             name: name.clone(),
             started: first.date,
             by: first.by.clone(),

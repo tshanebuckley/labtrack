@@ -5,18 +5,7 @@ use crate::condition::{Condition, Field, FieldKind};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::Path;
 
-macro_rules! built_in {
-    ($($dir:literal $ext:literal: $($file:literal),+;)+) => {
-        &[$($(($dir, $file, include_str!(concat!("../../../library/", $dir, "/", $file, ".", $ext))),)+)+]
-    };
-}
-const BUILT_IN: &[(&str, &str, &str)] = built_in! {
-    "conditions" "json": "medium", "virus_infection", "treatment", "agent", "cell_line", "cell_type", "organoid_type", "panel", "section", "antibody_stain";
-    "vessels" "yaml": "dish_10cm", "dish_6cm", "dish_35mm", "plate_6", "plate_12", "plate_24", "plate_48", "flask_t25", "flask_t75", "flask_t175";
-    "samples" "yaml": "fixed_organoids", "oct_block", "slide", "coverslip", "protein_lysate", "rna_lysate", "imaging", "frozen_vial", "cdna", "qpcr_run", "bca_run", "supernatant", "plaque_run";
-    "graphs" "yaml": "organoid@1", "organoid@2", "organoid@3", "culture@1", "culture@2", "culture@3", "qpcr@1", "bca@1", "plaque@1";
-};
-/// "tracks" is what "graphs" was called before 0.4.
+/// "tracks" is what "graphs" was called before 0.4. A lab's loose files go in these, beside the modules.
 const FOLDERS: [&str; 6] = ["conditions", "vessels", "samples", "graphs", "tracks", "storage"];
 const RECAP: &str = include_str!("../../../library/recap.json");
 
@@ -219,6 +208,8 @@ pub struct Library {
     pub recap: Vec<RecapField>,
     /// Files that could not be used, and why. The rest of the library still works.
     pub problems: Vec<String>,
+    /// The modules it was read from, each with what it is pinned to.
+    pub modules: crate::module::Modules,
 }
 
 trait Entry: DeserializeOwned {
@@ -318,10 +309,12 @@ fn put<T: Entry>(list: &mut Vec<T>, text: &str) -> Result<(), String> {
 }
 
 impl Library {
+    /// What labtrack carries, without installing any of it: the library a lab has once every module is in.
+    /// A lab's own library is read with [`Library::load`], which holds only what is installed.
     pub fn built_in() -> Self {
         let mut lib = Self::default();
-        for (dir, name, text) in BUILT_IN {
-            lib.add(dir, text).unwrap_or_else(|e| panic!("built-in {dir}/{name}: {e}"));
+        for (dir, text) in crate::module::carried_library() {
+            lib.add(dir, text).unwrap_or_else(|e| panic!("a module labtrack carries: {dir}: {e}"));
         }
         lib.set_recap(RECAP).expect("built-in recap.json");
         lib.sort();
@@ -329,9 +322,25 @@ impl Library {
         lib
     }
 
-    /// The built-ins and the lab's own files. A folder that isn't there adds nothing.
+    /// What the installed modules hold, and the lab's own loose files. A folder that isn't there adds nothing.
     pub fn load(folder: &Path) -> Self {
-        let mut lib = Self::built_in();
+        let mut lib = Self::default();
+        // What recap is told about a slide is labtrack's own mapping, not a module's; the lab can replace it.
+        lib.set_recap(RECAP).expect("recap.json");
+        let modules = crate::module::Modules::load(folder);
+        lib.problems.extend(modules.problems.iter().cloned());
+        for m in &modules.all {
+            for kind in crate::module::KINDS {
+                for name in m.holds.get(kind).into_iter().flatten() {
+                    let file = m.folder.join(kind).join(name);
+                    let done = std::fs::read_to_string(&file).map_err(|e| e.to_string()).and_then(|t| lib.add(kind, &t));
+                    if let Err(e) = done {
+                        lib.problems.push(format!("{}/{kind}/{name}: {e}", m.id));
+                    }
+                }
+            }
+        }
+        lib.modules = modules;
         for dir in FOLDERS {
             let Ok(files) = std::fs::read_dir(folder.join(dir)) else { continue };
             let mut files: Vec<_> = files
@@ -359,11 +368,36 @@ impl Library {
     }
 
     /// Make the lab's folder, with a note on how to use it.
+    /// Make the library folder, and put in what has to be there.
+    ///
+    /// `core` goes in on a fresh one, because nothing can be tracked without its vessels and samples; the rest
+    /// are offered. A folder from before modules gets every module labtrack carries, so that a lab that is
+    /// already tracking goes on as it was.
     pub fn prepare(folder: &Path) -> std::io::Result<()> {
+        let fresh = !folder.join("README.txt").exists();
         for dir in FOLDERS.iter().filter(|d| **d != "tracks") {
             std::fs::create_dir_all(folder.join(dir))?;
         }
-        std::fs::write(folder.join("README.txt"), include_str!("../../../library/README.txt"))
+        std::fs::create_dir_all(folder.join(crate::module::UNDER))?;
+        std::fs::write(folder.join("README.txt"), include_str!("../../../library/README.txt"))?;
+        let have = crate::module::Modules::load(folder);
+        let day = crate::event::When::now().date.to_string();
+        // An analysis of 0.9 lived in plugins/<id>; its module holds it now.
+        let was_there: Vec<String> = std::fs::read_dir(folder.join("plugins"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        for id in crate::module::carried_ids() {
+            let wanted = id == crate::module::CORE || !fresh || was_there.iter().any(|w| w == id);
+            if wanted && have.get(id).is_none() {
+                // (A module that can't be put in is a problem for the library to report, not for opening.)
+                let _ = crate::module::install_carried(folder, id, &day);
+            }
+        }
+        let _ = std::fs::remove_dir_all(folder.join("plugins"));
+        Ok(())
     }
 
     fn add(&mut self, dir: &str, text: &str) -> Result<(), String> {
@@ -570,7 +604,9 @@ impl Library {
         let part = |id: &str| self.conditions.iter().flat_map(|c| &c.fields).any(|f| f.condition.as_deref() == Some(id));
         let about = |id: &str| self.tracks.iter().any(|t| t.about.iter().any(|a| a == id));
         let stain = |id: &str| self.samples.iter().any(|s| s.stain.as_deref() == Some(id));
-        self.conditions.iter().filter(|c| !part(&c.id) && !about(&c.id) && !stain(&c.id)).collect()
+        let mut out: Vec<&Condition> = self.conditions.iter().filter(|c| !part(&c.id) && !about(&c.id) && !stain(&c.id)).collect();
+        out.sort_by_key(|c| (c.order, c.name.to_lowercase()));
+        out
     }
 
     pub fn vessels_for(&self, track: &str) -> Vec<&Vessel> {
@@ -589,11 +625,14 @@ mod tests {
         assert_eq!(lib.problems, Vec::<String>::new());
         let ids: Vec<_> = lib.applicable().iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["medium", "virus_infection", "treatment"]);
-        // every file of the library folder is built in
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
-        for dir in ["conditions", "vessels", "samples", "graphs"] {
-            let n = std::fs::read_dir(root.join(dir)).unwrap().count();
-            assert_eq!(n, BUILT_IN.iter().filter(|b| b.0 == dir).count(), "{dir}");
+        // Every library file of every module folder is carried: one left out would be missing from a fresh
+        // labtrack, and nobody would notice until a graph couldn't be started.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/modules");
+        let carried = crate::module::carried_library();
+        for dir in crate::module::KINDS {
+            let on_disk: usize =
+                std::fs::read_dir(&root).unwrap().flatten().map(|m| std::fs::read_dir(m.path().join(dir)).map_or(0, |f| f.count())).sum();
+            assert_eq!(on_disk, carried.iter().filter(|(k, _)| *k == dir).count(), "{dir}");
         }
     }
 

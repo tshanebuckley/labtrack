@@ -150,7 +150,7 @@ impl Shell {
                             .child(line("Vessels", names(lib.vessels.iter().map(|v| &v.name).collect())))
                             .child(line("Samples", names(lib.samples.iter().map(|s| &s.name).collect())))
                             .children(problems)
-                            .child(faint(cx).child("Add or change them with files in the library folder (README.txt there says how): YAML for graph templates, vessels and samples, JSON for conditions. LabelForge's condition files work as they are."))
+                            .child(faint(cx).child("These come from the modules below. A lab can add its own alongside them with files in the library folder (README.txt there says how): YAML for graph templates, vessels and samples, JSON for conditions. LabelForge's condition files work as they are."))
                             .child(
                                 div().flex().gap_2()
                                     .child(Button::new("open-library").small().outline().label("Open the library folder").on_click(cx.listener({
@@ -178,7 +178,7 @@ impl Shell {
                                     .child(Button::new("import").small().outline().label("Import a file…").on_click(cx.listener(|this, _, window, cx| this.import_graphs(window, cx)))),
                             ),
                     )
-                    .child(part("Analyses").child(analyses))
+                    .child(part("Modules: what can be tracked, and what works it out").child(analyses))
                     .child(part("About").child(line("labtrack", env!("CARGO_PKG_VERSION").into()))),
             )
             .into_any_element()
@@ -186,48 +186,59 @@ impl Shell {
 }
 
 impl Shell {
-    /// The analyses installed, what each is pinned to, and what can be put in or moved on.
+    /// The modules installed, what each holds and is pinned to, and what can be put in or moved on.
     fn analyses_settings(&mut self, cx: &mut Context<Self>) -> Div {
         let faint_text = |t: String| faint(cx).text_sm().child(t);
         let installed: Vec<Div> = self
-            .work
-            .plugins
+            .lib
+            .modules
             .all
             .iter()
-            .map(|p| {
-                let (id, name) = (p.id.clone(), p.name.clone());
-                let pin = p.pin.clone().unwrap_or_default();
+            .map(|m| {
+                let (id, name, holds) = (m.id.clone(), m.name.clone(), m.in_short());
+                let core = id == labtrack_core::module::CORE;
+                let pin = m.pin.clone().unwrap_or_default();
                 let newer = self.github.newer.iter().find(|n| n.id == id).cloned();
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .py_1()
-                    .child(div().w(px(150.)).flex_none().text_sm().child(format!("{name} v{}", p.version)))
-                    .child(div().flex_1().min_w_0().text_xs().text_color(cx.theme().muted_foreground).child(pin.in_short()))
+                    .child(div().w(px(130.)).flex_none().text_sm().child(format!("{name} v{}", m.version)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_xs().child(holds))
+                            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(pin.in_short())),
+                    )
                     .when_some(newer.clone(), |d, n| {
                         d.child(
                             Button::new(SharedString::from(format!("update-{id}")))
                                 .small()
                                 .primary()
                                 .label(format!("Move up to {}", n.commit.chars().take(7).collect::<String>()))
-                                .tooltip("Installs it; what was worked out before keeps the one it was worked out with")
+                                .tooltip("Installs it; what was recorded before keeps the pins it was recorded under")
                                 .on_click(cx.listener({
                                     let n = n.clone();
                                     move |this, _, window, cx| this.move_plugin_up(&n, window, cx)
                                 })),
                         )
                     })
-                    .child(
-                        Button::new(SharedString::from(format!("remove-{id}")))
-                            .small()
-                            .ghost()
-                            .label("Take out")
-                            .on_click(cx.listener(move |this, _, window, cx| this.take_plugin_out(&id, window, cx))),
-                    )
+                    .when(!core, |d| {
+                        d.child(
+                            Button::new(SharedString::from(format!("remove-{id}")))
+                                .small()
+                                .ghost()
+                                .label("Take out")
+                                .on_click(cx.listener(move |this, _, window, cx| this.take_plugin_out(&id, window, cx))),
+                        )
+                    })
             })
             .collect();
-        let offered: Vec<Div> = labtrack_core::plugin::carried(&self.folder.join("library"))
+        let offered: Vec<Div> = labtrack_core::module::carried(&self.folder.join("library"))
             .into_iter()
             .filter(|o| o.installed.is_none())
             .map(|o| {
@@ -237,8 +248,16 @@ impl Shell {
                     .items_center()
                     .gap_2()
                     .py_1()
-                    .child(div().w(px(150.)).flex_none().text_sm().child(format!("{} v{}", o.name, o.version)))
-                    .child(div().flex_1().min_w_0().text_xs().text_color(cx.theme().muted_foreground).child(o.description.clone()))
+                    .child(div().w(px(130.)).flex_none().text_sm().child(format!("{} v{}", o.name, o.version)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_xs().child(o.holds.clone()))
+                            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(o.description.clone())),
+                    )
                     .child(
                         Button::new(SharedString::from(format!("install-{id}")))
                             .small()
@@ -254,17 +273,18 @@ impl Shell {
             .flex_col()
             .gap_2()
             .child(faint_text(
-                "Every analysis is pinned to one commit, so a number in a paper can be traced to exactly what worked it out. \
-                 A newer one is never installed by itself, and what was worked out before keeps the one it was worked out with."
+                "A module holds what a graph is made of — conditions, vessels, samples, graph templates — and may hold an \
+                 analysis. Each is pinned to one commit, so what was recorded can be traced to exactly what it was recorded \
+                 under. A newer one is never installed by itself."
                     .into(),
             ))
             .children(installed)
-            .when(self.work.plugins.all.is_empty(), |d| d.child(faint_text("None installed yet.".into())))
             .children(
-                self.work
-                    .plugins
+                self.lib
+                    .modules
                     .problems
                     .iter()
+                    .chain(self.work.plugins.problems.iter())
                     .map(|p| div().px_3().py_2().rounded_md().bg(rgb(0xFDECEA)).text_color(rgb(0x9B1C1C)).text_sm().child(p.clone())),
             )
             .when(!offered.is_empty(), |d| {

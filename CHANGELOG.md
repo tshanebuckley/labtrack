@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.10.0
+
+- **Everything a graph is made of is a module now**, not just the analyses. A module is a folder of related files that belong
+  together — conditions, vessels, samples, graph templates, and an analysis where it has one — installed under
+  `library/modules/<id>/` with one `pin.yaml` and moved up as one piece. The qPCR, BCA and plaque modules each carry their
+  run, their graph template and their analysis, and say they are built on `core`.
+- **`core` goes in by itself on a first run**, so labtrack tracks organoids and cell cultures out of the box. The other three
+  are offered with tickboxes under **Settings > Modules**; an upgrade from 0.9 keeps whatever was installed and puts the rest
+  of what labtrack carries in beside it.
+- **A graph records what it was started under.** Starting one writes down the commit of every installed module, so a node
+  can be traced to the exact definitions it was made with, however far the library has moved since — the same way a result
+  already records the analysis that worked it out.
+- Every file of a module is hashed, not just the WebAssembly: a module changed under labtrack's feet is noticed. Moving one
+  up wipes its folder first, so a file deleted upstream is deleted here. `core` cannot be taken out, nor can a module that
+  another one needs.
+- The lab's own files keep their plain `conditions/`, `vessels/`, `samples/` and `graphs/` folders beside `modules/`, read
+  after the modules, so no upgrade can overwrite them and a lab's file still replaces a module's.
+- Conditions carry an `order`, so medium, infection and treatment stay in workflow order now that they arrive as module files.
+
 ## 0.9.0
 
 - **Every analysis is pinned to a commit.** `pin.yaml` beside each one names the repository, the commit and the

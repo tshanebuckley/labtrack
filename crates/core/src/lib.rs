@@ -20,6 +20,7 @@ pub mod event;
 pub mod figure;
 pub mod library;
 pub mod make;
+pub mod module;
 pub mod plugin;
 pub mod query;
 pub mod report;

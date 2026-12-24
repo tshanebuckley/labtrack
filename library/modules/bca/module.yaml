@@ -1,0 +1,7 @@
+id: bca
+version: 1
+name: BCA protein assay
+description: >-
+  BCA plates: the plate as a graph of its own with protein lysates on it, and the analysis that fits the
+  standards, reads each lysate off the curve and says how much to load.
+needs: [core]

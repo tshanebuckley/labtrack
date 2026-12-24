@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "medium",
+  "order": 0,
   "name": "Medium",
   "description": "The medium the culture is in. Applying a new one ends the one before it (replaces).",
   "kind": "single",

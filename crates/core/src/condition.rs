@@ -29,6 +29,10 @@ pub struct Condition {
     pub prefix: Option<String>,
     pub detail_prefix: Option<String>,
     pub fields: Vec<Field>,
+    /// Where it comes in the list of conditions that can be applied. Files are read in name order, so a
+    /// condition that belongs first says so.
+    #[serde(default)]
+    pub order: i64,
     pub format: Option<String>,
     pub detail_format: Option<String>,
     pub joiner: Option<String>,

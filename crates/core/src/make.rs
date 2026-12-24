@@ -178,6 +178,7 @@ pub fn start(store: &mut Store, lib: &Library, entry: Entry, form: Start) -> Res
         counted: kind.counted,
         about,
         template: Some(kind.version),
+        modules: lib.modules.pins(),
         due: None,
         nodes,
     };
@@ -230,6 +231,7 @@ pub fn run(store: &mut Store, lib: &Library, entry: Entry, form: Run) -> Result<
         counted: false,
         about: BTreeMap::new(),
         template: Some(kind.version),
+        modules: lib.modules.pins(),
         due,
         nodes: vec![node],
     };

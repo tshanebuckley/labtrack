@@ -1,0 +1,6 @@
+id: core
+version: 1
+name: Core
+description: >-
+  What every lab here tracks: the conditions a dish or well is under, the vessels it is in, the samples taken
+  from it, and the graph templates for organoids and cell culture. labtrack can track nothing without it.

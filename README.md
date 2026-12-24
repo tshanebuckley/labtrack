@@ -93,28 +93,40 @@ and what was typed is what is recorded.
 
 There are files to try it on in [`examples/`](examples/), which are the ones the demo uses.
 
-### Where analyses come from, and which one worked a result out
+### Modules: where everything comes from, and what a graph was made with
 
-An analysis is a WebAssembly module and a YAML declaration in `library/plugins/<id>/` — `plugin.yaml` says what the kinds of
-cell are and what to ask about each, `analysis.wasm` does the arithmetic. labtrack draws the tables and charts it gives back.
-The three in [`plugins/`](plugins/) are built with `plugins/build.sh`.
+What labtrack can track is not built into it. A **module** is a folder of related files that belong together —
+conditions, vessels, samples, graph templates, and an analysis if it has one — installed under
+`library/modules/<id>/` and moved up as one piece. `module.yaml` names it and lists the modules it needs;
+`plugin.yaml` and `analysis.wasm`, where a module works something out, say what the kinds of cell are and do the
+arithmetic. labtrack draws the tables and charts an analysis gives back.
 
-**Every one is pinned to a commit.** Beside each is a `pin.yaml` naming the repository, the commit and the folder it came
-from, with git's own hash of the module. labtrack checks that hash when it loads: a module that isn't the one the pin was
-made for is not run. A branch is never followed, because a branch moves and a number in a paper must not.
+The four it carries are in [`library/modules/`](library/modules/): `core` (the organoid and cell-culture
+vocabulary everything else is built on), and `qpcr`, `bca` and `plaque`, each carrying its run, its graph
+template and its analysis. Their WebAssembly is built with `plugins/build.sh`.
 
-Nothing is built into labtrack as a live analysis. It *carries* its three, and offers them the first time you open
-**Analyses**: tick the ones you want and leave out the rest. Installing one writes it into your library, pinned to the
-labtrack commit it was built from. A build whose analyses were not committed says so rather than naming a commit the module
-doesn't match.
+**Every module is pinned to a commit.** Beside each is a `pin.yaml` naming the repository, the commit and the
+folder it came from, with git's own hash of every file. labtrack checks those hashes when it loads: a module that
+isn't the one the pin was made for is not used. A branch is never followed, because a branch moves and a number
+in a paper must not.
 
-Others come from a module repository on GitHub, under **Settings > Analyses**: give the repository and the folder in it, and
-a commit if you want a particular one. *Check for newer* asks those repositories and installs nothing; where a graph is on
-automatic labtrack asks by itself every few hours, and still waits to be told before it installs anything.
+On a first run `core` goes in by itself, so labtrack works out of the box; the other three are offered with
+tickboxes under **Settings > Modules** and installed pinned to the labtrack commit they were built from. A build
+whose modules were not committed says so rather than naming a commit the files don't match. Others come from a
+module repository on GitHub: give the repository and the folder in it, and a commit if you want a particular one.
+*Check for newer* asks those repositories and installs nothing; where a graph is on automatic labtrack asks by
+itself every few hours, and still waits to be told before it installs anything. `core` cannot be taken out, nor
+can a module another one needs.
 
-**A result says what worked it out.** Every recorded analysis carries the pin it was run with. Install a newer one and
-labtrack says so on the old result — and working it out again records a second entry beside the first, which is left exactly
-as it was. Taking an analysis out leaves its results readable: the run stays listed, and says which analysis is missing.
+**A graph says what it was made with.** Starting one records the commit of every installed module, so a node can
+be traced to the exact definitions it was created under, however far the library has moved since. Likewise every
+recorded analysis carries the pin it was run with: install a newer one and labtrack says so on the old result,
+and working it out again records a second entry beside the first, which is left exactly as it was. Taking a
+module out leaves its results readable — the run stays listed and says which analysis is missing — and a graph
+already started on one of its templates still renders, because the store keeps the template it started with.
+
+Your lab's own definitions go in the plain `conditions/`, `vessels/`, `samples/` and `graphs/` folders beside
+`modules/`, where no upgrade can overwrite them; `library/README.txt` says how.
 
 ## Build and run
 

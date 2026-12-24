@@ -31,5 +31,6 @@
     }
   ],
   "description": "Protein lysate for Western blot or similar.",
+  "frozen": true,
   "order": 4
 }

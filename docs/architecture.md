@@ -47,6 +47,13 @@ side. Two things to settle then: codes (D-0012) are counted per database, so two
 one (the UUIDs never clash); and `bring_in` accepts an entry only if the replayed graph still holds, so
 two computers that both use up the same well need a person to decide.
 
+**When something happened.** An entry has its day and the moment (`at`, with the offset from UTC, so that hours are right across a
+clock change). Entries are replayed in that order, those of the same minute as they were recorded. Entries of 0.1
+have no time and come first on their day.
+
+**Active and completed.** `Completed` and `Reopened` are entries. After the first, only what is stored can be moved, noted or
+discarded; an entry dated before it is still accepted. Nothing is moved or deleted: the screens leave completed studies out.
+
 **One window at a time.** The file is locked while it is open. It belongs on the computer's own disk.
 
 **Old and new files.** `PRAGMA user_version` is the schema's number. An older file is copied to `backups/` and

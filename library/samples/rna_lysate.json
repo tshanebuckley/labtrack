@@ -31,5 +31,6 @@
     }
   ],
   "description": "RNA lysate for RT-qPCR or sequencing.",
+  "frozen": true,
   "order": 5
 }

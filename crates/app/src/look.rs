@@ -112,14 +112,19 @@ pub fn vessel(form: Form, count: Option<u32>, source: bool, gone: bool, side: f3
     }
 }
 
-/// A sample: tube, block, slide, coverslip or image.
-pub fn sample(form: &str, stained: bool, gone: bool, side: f32) -> Div {
+/// A sample: tube, block, slide, coverslip or image; `stained`: how many parts of it are.
+pub fn sample(form: &str, stained: usize, gone: bool, side: f32) -> Div {
     let base = div().relative().flex_none().size(px(side)).flex().items_center().justify_center();
     let (organoid, organoid_rim) = if gone { (GREY, 0xBCC3CA) } else { (ORGANOID, ORGANOID_RIM) };
     let (tissue, tissue_rim) = if gone { (GREY, 0xBCC3CA) } else { (TISSUE, TISSUE_RIM) };
     let blob = |fill, rim| div().w(px(side * 0.17)).h(px(side * 0.22)).rounded_full().bg(rgb(fill)).border_1().border_color(rgb(rim));
-    let regions: Vec<Div> = match stained && !gone {
-        true => vec![blob(0xA9DDB6, 0x5BA772), blob(0xF2A7A0, 0xCB6A60), blob(0xB9BDF0, 0x7E84CF)],
+    let regions: Vec<Div> = match stained > 0 && !gone {
+        true => [(0xA9DDB6, 0x5BA772), (0xF2A7A0, 0xCB6A60), (0xB9BDF0, 0x7E84CF)]
+            .into_iter()
+            .cycle()
+            .take(stained)
+            .map(|(a, b)| blob(a, b))
+            .collect(),
         false => (0..3).map(|_| blob(tissue, tissue_rim)).collect(),
     };
     match form {

@@ -29,7 +29,10 @@ impl Shell {
         let fits = |r: &Row| {
             let text = format!("{} {} {} {} {} {} {}", r.code, r.label, r.kind_name, r.track_name, r.conditions, r.location, r.stains)
                 .to_lowercase();
-            (self.gone || r.active) && self.kind.as_ref().is_none_or(|k| *k == r.kind) && words.iter().all(|w| text.contains(w))
+            self.studies.has(r.completed)
+                && (self.gone || r.active)
+                && self.kind.as_ref().is_none_or(|k| *k == r.kind)
+                && words.iter().all(|w| text.contains(w))
         };
         report::rows(self.store.tracks()).into_iter().filter(fits).collect()
     }
@@ -76,7 +79,7 @@ impl Shell {
                         r.kind_name.clone(),
                         r.age.map(|a| a.to_string()).unwrap_or_default(),
                         day(r.collected),
-                        day(r.fixed),
+                        day(r.fixed.map(|f| f.date)),
                         conditions,
                         r.remaining.map(|n| n.to_string()).unwrap_or_default(),
                         r.location.clone(),
@@ -140,6 +143,8 @@ impl Shell {
                                     cx.notify();
                                 },
                             )))
+                            .child(faint(cx).child("Studies"))
+                            .child(self.choose_studies(true, cx))
                             .child(faint(cx).child(format!("{count} shown"))),
                     ),
             )

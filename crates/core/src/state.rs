@@ -3,7 +3,7 @@
 //! graph with the new entry in it, and refuses the entry if the story no longer holds.
 
 use crate::condition::text;
-use crate::event::{About, Action, Class, Event, NewNode, Source, Target};
+use crate::event::{About, Action, Class, Event, NewNode, Place, Source, Target, When};
 use crate::{Error, Record, Result, error::refuse, wells};
 use chrono::NaiveDate;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -19,6 +19,8 @@ pub struct Track {
     pub by: String,
     pub note: String,
     pub counted: bool,
+    /// Done, and since when; it leaves the active studies.
+    pub completed: Option<When>,
     /// The day its age counts from.
     pub day_zero: Option<NaiveDate>,
     pub about: BTreeMap<String, About>,
@@ -40,13 +42,15 @@ pub struct Node {
     pub kind_name: String,
     pub label: String,
     pub from: Vec<Source>,
-    pub created: NaiveDate,
+    pub created: When,
     pub by: String,
     pub passage: Option<u32>,
     pub fields: Record,
     pub detail: String,
     pub fixes: bool,
+    /// Where it is, as text and in parts.
     pub location: String,
+    pub place: Option<Place>,
     pub body: Body,
 }
 
@@ -70,11 +74,11 @@ pub struct Spot {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ended {
-    pub date: NaiveDate,
+    pub when: When,
     pub discarded: bool,
 }
 
-/// A condition applied (or a stain), from a day until a day.
+/// A condition applied (or a stain), from a moment until another.
 #[derive(Debug, Clone)]
 pub struct Exposure {
     pub event: Uuid,
@@ -86,8 +90,8 @@ pub struct Exposure {
     pub stain: bool,
     /// One at a time (the medium).
     pub replaces: bool,
-    pub from: NaiveDate,
-    pub until: Option<NaiveDate>,
+    pub from: When,
+    pub until: Option<When>,
     /// It was applied to what this came from.
     pub inherited: bool,
 }
@@ -96,8 +100,8 @@ impl Spot {
     pub fn active(&self) -> bool {
         self.ended.is_none()
     }
-    fn end(&mut self, date: NaiveDate, discarded: bool) {
-        self.ended = Some(Ended { date, discarded });
+    fn end(&mut self, when: When, discarded: bool) {
+        self.ended = Some(Ended { when, discarded });
     }
 }
 
@@ -143,7 +147,7 @@ impl Node {
 
 /// Exposures in short, the medium last: "HSV1 KOS MOI 0.1 (12-01), Acyclovir 50µM (12-02 to 12-04)".
 pub fn in_short(exposures: &[&Exposure]) -> String {
-    let day = |d: NaiveDate| d.format("%m-%d").to_string();
+    let day = |d: When| d.date.format("%m-%d").to_string();
     let one = |e: &&Exposure| match e.until {
         None => format!("{} ({})", e.text, day(e.from)),
         Some(u) => format!("{} ({} to {})", e.text, day(e.from), day(u)),
@@ -156,8 +160,11 @@ impl Track {
     /// Replay a graph's events. An error says which entry does not fit, and why.
     pub fn replay(events: &[Event]) -> Result<Track> {
         let mut events = events.to_vec();
-        // A day's entries stay in the order they were recorded (ids are made in order too).
-        events.sort_by_key(|e| (e.date, e.recorded, e.id));
+        // Entries of the same minute stay in the order they were recorded (ids are made in order too).
+        events.sort_by_key(|e| (e.when(), e.recorded, e.id));
+        if let Some(e) = events.iter().find(|e| e.at.is_some_and(|a| a.date_naive() != e.date)) {
+            refuse!("an entry is damaged: its time is not on its day ({})", e.date);
+        }
         let known: HashMap<Uuid, &Event> = events.iter().map(|e| (e.id, e)).collect();
         let mut voided = HashMap::new();
         for e in &events {
@@ -185,6 +192,7 @@ impl Track {
             by: first.by.clone(),
             note: first.note.clone(),
             counted: *counted,
+            completed: None,
             day_zero: day.map(|d| first.date - chrono::Duration::days(d)),
             about: about.clone(),
             nodes: vec![],
@@ -196,7 +204,7 @@ impl Track {
             track.add(n, first)?;
         }
         for e in live {
-            track.apply(e).map_err(|x| Error::Rule(format!("{}: {x}", e.date)))?;
+            track.apply(e).map_err(|x| Error::Rule(format!("{}: {x}", e.when())))?;
         }
         track.voided = voided;
         track.events = events;
@@ -213,6 +221,10 @@ impl Track {
     pub fn code(&self, t: &Target) -> String {
         let code = self.node(t.node).map_or("?", |n| &n.code);
         t.well.as_ref().map_or(code.to_string(), |w| format!("{code} {w}"))
+    }
+    /// The day of its last entry.
+    pub fn last_day(&self) -> NaiveDate {
+        self.events.iter().map(|e| e.date).max().unwrap_or(self.started)
     }
     /// Its age in days on a date.
     pub fn age(&self, on: NaiveDate) -> Option<i64> {
@@ -242,7 +254,7 @@ impl Track {
     /// The day it was collected from culture: as typed when it was fixed, else the day it was fixed.
     pub fn collected(&self, id: Uuid) -> Option<NaiveDate> {
         let fixed = self.fixation(id)?;
-        text(&fixed.fields, "collected").parse().ok().or(Some(fixed.created))
+        text(&fixed.fields, "collected").parse().ok().or(Some(fixed.created.date))
     }
     /// The entries about a node (or one of its wells), voided ones too.
     pub fn history(&self, id: Uuid) -> Vec<&Event> {
@@ -262,6 +274,7 @@ impl Track {
             | Action::Noted { targets } => of(targets),
             Action::Counted { target, .. } => vec![target.node],
             Action::Stored { nodes, .. } => nodes.clone(),
+            Action::Completed | Action::Reopened => self.nodes.iter().filter(|n| n.from.is_empty()).map(|n| n.id).collect(),
             Action::Voided { .. } => vec![],
         }
     }
@@ -270,7 +283,7 @@ impl Track {
     fn active(&mut self, t: &Target) -> Result<&mut Spot> {
         let name = self.code(t);
         let Some(i) = self.index.get(&t.node).copied() else {
-            refuse!("a vessel or sample this entry needs isn't there yet on that day");
+            refuse!("a vessel or sample this entry needs isn't there yet at that time");
         };
         let node = &mut self.nodes[i];
         let spot = match (&mut node.body, &t.well) {
@@ -280,7 +293,7 @@ impl Track {
         };
         match spot {
             None => refuse!("{name} is not in use"),
-            Some(Spot { ended: Some(e), .. }) => refuse!("{name} was {} on {}", if e.discarded { "discarded" } else { "used up" }, e.date),
+            Some(Spot { ended: Some(e), .. }) => refuse!("{name} was {} on {}", if e.discarded { "discarded" } else { "used up" }, e.when),
             Some(s) => Ok(s),
         }
     }
@@ -293,7 +306,7 @@ impl Track {
         for s in &new.from {
             // (Taking the last ones may have ended the source an instant ago: it is read here all the same.)
             let Some(spot) = self.spot(&s.target) else {
-                refuse!("what {} came from isn't there on that day", new.code);
+                refuse!("what {} came from isn't there at that time", new.code);
             };
             for x in &spot.exposures {
                 if !exposures.iter().any(|y| y.event == x.event) {
@@ -316,23 +329,42 @@ impl Track {
             kind_name: new.kind_name.clone(),
             label: new.label.clone(),
             from: new.from.clone(),
-            created: e.date,
+            created: e.when(),
             by: e.by.clone(),
             passage: new.passage,
             fields: new.fields.clone(),
             detail: new.detail.clone(),
             fixes: new.fixes,
             location: String::new(),
+            place: None,
             body,
         });
         Ok(())
     }
 
     fn apply(&mut self, e: &Event) -> Result<()> {
-        let date = e.date;
+        let when = e.when();
+        if let Some(done) = self.completed
+            && !matches!(e.action, Action::Stored { .. } | Action::Noted { .. } | Action::Discarded { .. } | Action::Reopened)
+        {
+            refuse!("this study was completed on {done}; reopen it first");
+        }
         match &e.action {
             Action::TrackStarted { .. } => refuse!("a tracking graph starts once"),
             Action::Voided { .. } => {}
+            Action::Completed => {
+                let growing: Vec<&str> =
+                    self.nodes.iter().filter(|n| n.class == Class::Vessel && n.active()).map(|n| n.code.as_str()).collect();
+                if !growing.is_empty() {
+                    refuse!("still in culture: {}. Use them up or discard them first", growing.join(", "));
+                }
+                self.completed = Some(when);
+            }
+            Action::Reopened => {
+                if self.completed.take().is_none() {
+                    refuse!("this study isn't completed");
+                }
+            }
             Action::Derived { nodes, used_up } => self.derive(nodes, *used_up, e)?,
             Action::Applied { condition, name, record, text, detail, replaces, stain, targets } => {
                 if targets.is_empty() {
@@ -342,7 +374,7 @@ impl Track {
                     let spot = self.active(t)?;
                     if *replaces {
                         let before = spot.exposures.iter_mut().filter(|x| x.condition == *condition && x.until.is_none());
-                        before.for_each(|x| x.until = Some(date));
+                        before.for_each(|x| x.until = Some(when));
                     }
                     spot.exposures.push(Exposure {
                         event: e.id,
@@ -353,7 +385,7 @@ impl Track {
                         detail: detail.clone(),
                         stain: *stain,
                         replaces: *replaces,
-                        from: date,
+                        from: when,
                         until: None,
                         inherited: false,
                     });
@@ -363,8 +395,8 @@ impl Track {
                 for t in targets {
                     let name = self.code(t);
                     match self.active(t)?.exposures.iter_mut().find(|x| x.event == *applied && x.until.is_none()) {
-                        Some(x) => x.until = Some(date),
-                        None => refuse!("{name} is not under that condition on that day"),
+                        Some(x) => x.until = Some(when),
+                        None => refuse!("{name} is not under that condition at that time"),
                     }
                 }
             }
@@ -376,27 +408,28 @@ impl Track {
                 }
                 spot.count = Some(*count);
                 if *count == 0 {
-                    spot.end(date, false);
+                    spot.end(when, false);
                 }
             }
-            Action::Stored { nodes, location } => {
+            Action::Stored { nodes, location, place } => {
                 for id in nodes {
-                    let Some(i) = self.index.get(id) else { refuse!("what is stored isn't there yet on that day") };
+                    let Some(i) = self.index.get(id) else { refuse!("what is stored isn't there yet at that time") };
                     if !self.nodes[*i].active() {
                         refuse!("{} is gone (used up or discarded)", self.nodes[*i].code);
                     }
                     self.nodes[*i].location = location.clone();
+                    self.nodes[*i].place = place.clone();
                 }
             }
             Action::Discarded { targets } => {
                 for t in targets {
-                    self.active(t)?.end(date, true);
+                    self.active(t)?.end(when, true);
                 }
             }
             Action::Noted { targets } => {
                 for t in targets {
                     if self.spot(t).is_none() {
-                        refuse!("what the note is about isn't there on that day");
+                        refuse!("what the note is about isn't there at that time");
                     }
                 }
             }
@@ -441,7 +474,7 @@ impl Track {
         for t in &sources {
             let spot = self.active(t)?;
             if used_up || spot.count == Some(0) {
-                spot.end(e.date, false);
+                spot.end(e.when(), false);
             }
         }
         Ok(())

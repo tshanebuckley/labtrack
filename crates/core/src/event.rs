@@ -4,8 +4,8 @@
 //! An entry says everything needed to read it later (names, rendered text), so changing the library
 //! never changes history. Every id is a UUID, so a graph can go to another computer or a server as is.
 
-use crate::Record;
-use chrono::{DateTime, NaiveDate, Utc};
+use crate::{Record, Result, error::refuse};
+use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -17,6 +17,9 @@ pub struct Event {
     pub track: Uuid,
     /// The day it happened (not when it was typed in: that is `recorded`).
     pub date: NaiveDate,
+    /// The moment it happened, on that day, with the clock's offset from UTC. Entries of labtrack 0.1 have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<DateTime<FixedOffset>>,
     /// Initials.
     pub by: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -28,11 +31,71 @@ pub struct Event {
     pub action: Action,
 }
 
+/// A day, and the time where it is known. In order: a day without a time comes first on that day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct When {
+    pub date: NaiveDate,
+    pub at: Option<DateTime<FixedOffset>>,
+}
+
+impl When {
+    pub fn now() -> Self {
+        let now = Local::now().fixed_offset();
+        Self { date: now.date_naive(), at: Some(now) }
+    }
+    pub fn time(&self) -> Option<String> {
+        self.at.map(|a| a.format("%H:%M").to_string())
+    }
+    /// Hours from an earlier moment to this one, where both times are known.
+    pub fn hours_since(&self, earlier: When) -> Option<f64> {
+        Some((self.at? - earlier.at?).num_minutes() as f64 / 60.)
+    }
+    /// "3 d 4 h", or "3 d" where a time isn't known.
+    pub fn span_since(&self, earlier: When) -> String {
+        match self.hours_since(earlier).map(|h| h.max(0.) as i64) {
+            Some(h) if h < 24 => format!("{h} h"),
+            Some(h) if h % 24 == 0 => format!("{} d", h / 24),
+            Some(h) => format!("{} d {} h", h / 24, h % 24),
+            None => format!("{} d", (self.date - earlier.date).num_days()),
+        }
+    }
+}
+
+impl std::fmt::Display for When {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.time() {
+            Some(t) => write!(f, "{} {t}", self.date),
+            None => write!(f, "{}", self.date),
+        }
+    }
+}
+
+/// A date and a time ("14:30") on this computer's clock.
+pub fn moment(date: NaiveDate, time: &str) -> Result<DateTime<FixedOffset>> {
+    let time = time.trim();
+    if time.is_empty() {
+        refuse!("Time is missing");
+    }
+    let Some(time) = ["%H:%M", "%H%M", "%I:%M %p", "%I:%M%p"].iter().find_map(|f| NaiveTime::parse_from_str(time, f).ok()) else {
+        refuse!("Time: {time:?} is not a time (write 14:30)");
+    };
+    match Local.from_local_datetime(&date.and_time(time)).earliest() {
+        Some(at) => Ok(at.fixed_offset()),
+        None => refuse!("There was no {} on {date}: the clocks went forward", time.format("%H:%M")),
+    }
+}
+
+/// The time now, to the minute, as the dialogs show it.
+pub fn time_now() -> String {
+    let now = Local::now();
+    format!("{:02}:{:02}", now.hour(), now.minute())
+}
+
 /// An event before it is recorded.
 #[derive(Debug, Clone)]
 pub struct Draft {
     pub track: Uuid,
-    pub date: NaiveDate,
+    pub at: DateTime<FixedOffset>,
     pub by: String,
     pub note: String,
     pub action: Action,
@@ -87,7 +150,10 @@ pub enum Action {
     },
     Stored {
         nodes: Vec<Uuid>,
+        /// As text; all there is in entries of labtrack 0.1.
         location: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<Place>,
     },
     Discarded {
         targets: Vec<Target>,
@@ -95,10 +161,46 @@ pub enum Action {
     Noted {
         targets: Vec<Target>,
     },
+    /// The study is done: it leaves the active ones. Only its stored samples can still be moved or discarded.
+    Completed,
+    Reopened,
     /// The entry was a mistake (why: the note).
     Voided {
         event: Uuid,
     },
+}
+
+/// Where something is kept: a storage unit as it was then, a box in it, and a position in the box.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    /// The unit's ID ("FRZ-2").
+    pub unit: String,
+    #[serde(default)]
+    pub unit_name: String,
+    /// In °C.
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    #[serde(default, rename = "box")]
+    pub box_name: String,
+    #[serde(default)]
+    pub position: String,
+}
+
+impl Place {
+    /// "FRZ-2 (-80 °C), box HSV 4, A1"
+    pub fn text(&self) -> String {
+        let mut out = self.unit.clone();
+        if let Some(t) = self.temperature {
+            out += &format!(" ({t} °C)");
+        }
+        if !self.box_name.is_empty() {
+            out += &format!(", box {}", self.box_name);
+        }
+        if !self.position.is_empty() {
+            out += &format!(", {}", self.position);
+        }
+        out
+    }
 }
 
 /// What was asked at the start (cell line, organoid type).
@@ -180,6 +282,12 @@ pub struct NewWell {
     pub count: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub coverslip: bool,
+}
+
+impl Event {
+    pub fn when(&self) -> When {
+        When { date: self.date, at: self.at }
+    }
 }
 
 impl Action {

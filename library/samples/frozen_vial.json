@@ -32,5 +32,6 @@
     }
   ],
   "description": "Cells frozen down; a vial can be thawed into a new vessel.",
+  "frozen": true,
   "order": 7
 }

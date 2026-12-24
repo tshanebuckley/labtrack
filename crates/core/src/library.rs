@@ -2,7 +2,7 @@
 //! `library` folder: a file there with a built-in's id takes its place, any other adds to them.
 
 use crate::condition::{Condition, Field, FieldKind};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::Path;
 
 macro_rules! built_in {
@@ -16,6 +16,7 @@ const BUILT_IN: &[(&str, &str, &str)] = built_in! {
     "samples": "fixed_organoids", "oct_block", "slide", "coverslip", "protein_lysate", "rna_lysate", "imaging", "frozen_vial";
     "tracks": "organoid", "culture";
 };
+const FOLDERS: [&str; 5] = ["conditions", "vessels", "samples", "tracks", "storage"];
 const RECAP: &str = include_str!("../../../library/recap.json");
 
 /// What a tracking graph is of (`tracks/*.json`).
@@ -96,6 +97,8 @@ pub struct Sample {
     pub fixes: bool,
     /// Only from wells with a coverslip.
     pub coverslip: bool,
+    /// Is kept frozen: which unit and box it is in has to be said.
+    pub frozen: bool,
     /// Can be put back into culture (a frozen vial).
     pub seeds: bool,
     /// Is a thing kept somewhere (an image is not).
@@ -112,6 +115,30 @@ fn yes() -> bool {
     true
 }
 
+/// A freezer, fridge or tank (`storage/*.json`). A lab has its own, so none is built in.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StorageUnit {
+    /// What is written on it: "FRZ-2".
+    pub id: String,
+    pub name: String,
+    /// In °C.
+    pub temperature: f64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+impl StorageUnit {
+    /// "FRZ-2 · Hall freezer (-80 °C)"
+    pub fn title(&self) -> String {
+        let name = if self.name.is_empty() { String::new() } else { format!(" · {}", self.name) };
+        format!("{}{name} ({} °C)", self.id, self.temperature)
+    }
+    fn file(&self) -> String {
+        format!("unit_{}.json", self.id.to_lowercase())
+    }
+}
+
 /// One of recap's metadata fields, and where it comes from (`recap.json`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct RecapField {
@@ -121,6 +148,9 @@ pub struct RecapField {
     pub unit: Option<String>,
     #[serde(default)]
     pub dpi: bool,
+    /// Hours from that condition to fixation, from the entries' times.
+    #[serde(default)]
+    pub hours: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -129,6 +159,7 @@ pub struct Library {
     pub vessels: Vec<Vessel>,
     pub samples: Vec<Sample>,
     pub tracks: Vec<TrackKind>,
+    pub storage: Vec<StorageUnit>,
     pub recap: Vec<RecapField>,
     /// Files that could not be used, and why. The rest of the library still works.
     pub problems: Vec<String>,
@@ -170,6 +201,20 @@ impl Entry for TrackKind {
         &self.id
     }
 }
+impl Entry for StorageUnit {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn check(&self) -> Result<(), String> {
+        if self.id.len() > 40 || !self.id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
+            return Err("a storage unit's ID: up to 40 letters, digits, '.', '_' or '-' (e.g. FRZ-2)".into());
+        }
+        match self.temperature.is_finite() && (-273.0..=100.0).contains(&self.temperature) {
+            true => Ok(()),
+            false => Err("temperature: in °C".into()),
+        }
+    }
+}
 /// A code is prefix + number, so the prefix must not end in one.
 fn check_prefix(p: &str) -> Result<(), String> {
     match !p.is_empty() && p.chars().all(|c| c.is_ascii_uppercase()) {
@@ -205,7 +250,7 @@ impl Library {
     /// The built-ins and the lab's own files. A folder that isn't there adds nothing.
     pub fn load(folder: &Path) -> Self {
         let mut lib = Self::built_in();
-        for dir in ["conditions", "vessels", "samples", "tracks"] {
+        for dir in FOLDERS {
             let Ok(files) = std::fs::read_dir(folder.join(dir)) else { continue };
             let mut files: Vec<_> = files.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
             files.sort();
@@ -228,7 +273,7 @@ impl Library {
 
     /// Make the lab's folder, with a note on how to use it.
     pub fn prepare(folder: &Path) -> std::io::Result<()> {
-        for dir in ["conditions", "vessels", "samples", "tracks"] {
+        for dir in FOLDERS {
             std::fs::create_dir_all(folder.join(dir))?;
         }
         std::fs::write(folder.join("README.txt"), include_str!("../../../library/README.txt"))
@@ -239,6 +284,7 @@ impl Library {
             "conditions" => put(&mut self.conditions, text),
             "vessels" => put(&mut self.vessels, text),
             "samples" => put(&mut self.samples, text),
+            "storage" => put(&mut self.storage, text),
             _ => put(&mut self.tracks, text),
         }
     }
@@ -256,6 +302,7 @@ impl Library {
         self.vessels.sort_by_key(|v| v.order);
         self.samples.sort_by_key(|s| s.order);
         self.tracks.sort_by_key(|t| t.order);
+        self.storage.sort_by_key(|u| u.id.to_lowercase());
     }
 
     /// Names in one file that no other file has.
@@ -283,6 +330,24 @@ impl Library {
             }
         }
         self.problems.extend(missing);
+    }
+
+    pub fn unit(&self, id: &str) -> Option<&StorageUnit> {
+        self.storage.iter().find(|u| u.id.eq_ignore_ascii_case(id))
+    }
+
+    /// Add a storage unit, or change the one with its ID: its file in the lab's folder, and here.
+    pub fn save_unit(&mut self, folder: &Path, unit: StorageUnit) -> crate::Result<()> {
+        if unit.id.is_empty() {
+            return Err(crate::Error::Rule("Give the storage unit an ID".into()));
+        }
+        unit.check().map_err(crate::Error::Rule)?;
+        std::fs::create_dir_all(folder.join("storage"))?;
+        std::fs::write(folder.join("storage").join(unit.file()), serde_json::to_string_pretty(&unit)?)?;
+        self.storage.retain(|u| !u.id.eq_ignore_ascii_case(&unit.id));
+        self.storage.push(unit);
+        self.sort();
+        Ok(())
     }
 
     pub fn condition(&self, id: &str) -> Option<&Condition> {
@@ -353,6 +418,20 @@ mod tests {
         assert_eq!(lib.vessel("plate_6").unwrap().name, "Our 6-well");
         assert!(lib.applicable().iter().any(|c| c.id == "genotype"));
         assert_eq!(lib.problems.len(), 3, "{:?}", lib.problems);
+    }
+
+    #[test]
+    fn storage_units_are_files_of_the_lab() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut lib = Library::load(tmp.path());
+        let unit = |id: &str, temperature| StorageUnit { id: id.into(), name: "Hall".into(), temperature, note: String::new() };
+        lib.save_unit(tmp.path(), unit("FRZ-2", -80.)).unwrap();
+        lib.save_unit(tmp.path(), unit("frz-2", -75.)).unwrap(); // (the same one, changed)
+        for bad in [unit("", 0.), unit("a/b", 0.), unit("X", f64::NAN), unit("X", -300.)] {
+            assert!(lib.save_unit(tmp.path(), bad).is_err());
+        }
+        assert_eq!(Library::load(tmp.path()).storage, [unit("frz-2", -75.)]);
+        assert_eq!(lib.unit("FRZ-2").unwrap().title(), "frz-2 · Hall (-75 °C)");
     }
 
     /// A lab can drop LabelForge's own condition files in as they are.

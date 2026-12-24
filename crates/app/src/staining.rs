@@ -24,7 +24,7 @@ impl Shell {
     fn to_stain(&self, stained: bool) -> Vec<(&Track, &Node)> {
         let fits =
             |n: &&Node| n.active() && self.lib.sample(&n.kind).is_some_and(|s| s.stain.is_some()) && n.stains().is_empty() != stained;
-        let mut all: Vec<_> = self.store.tracks().iter().flat_map(|t| t.nodes.iter().filter(fits).map(move |n| (t, n))).collect();
+        let mut all: Vec<_> = self.active().flat_map(|t| t.nodes.iter().filter(fits).map(move |n| (t, n))).collect();
         all.sort_by(|a, b| (b.1.created, &a.1.code).cmp(&(a.1.created, &b.1.code)));
         all
     }
@@ -78,7 +78,7 @@ impl Shell {
         let hint = match (self.stained, cards.is_empty()) {
             (false, true) => "Nothing to stain. Slides show up here when a block is sectioned; coverslips when they are taken from a well.",
             (false, false) => "Tick the slides stained alike and fill in one sheet for all of them.",
-            (true, true) => "Nothing stained yet.",
+            (true, true) => "Nothing stained in the active studies yet.",
             (true, false) => {
                 "Put a slide's code in its images' file names (day79_SL-0004_01.tif): recap then finds the metadata for each image."
             }
@@ -174,7 +174,7 @@ impl Shell {
                             .flex()
                             .text_xs()
                             .font_semibold()
-                            .child(div().w(px(76.)).flex_none().px_2().py_0p5().child(x.from.format("%m-%d").to_string()))
+                            .child(div().w(px(76.)).flex_none().px_2().py_0p5().child(x.from.date.format("%m-%d").to_string()))
                             .children(regions.iter().map(|(region, _)| {
                                 div().flex_1().border_l_1().border_color(border).text_center().child(if region.is_empty() {
                                     name.to_string()

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "The metadata labtrack gives recap for a stained slide or coverslip: recap's field, and where it comes from. from: slide | age_days | fixed_on | stained_on | stains | <condition> | <condition>.<field>; unit: only when the value was typed in this unit; dpi: days from that condition to fixation.",
+  "description": "The metadata labtrack gives recap for a stained slide or coverslip: recap's field, and where it comes from. from: slide | age_days | fixed_on | stained_on | stains | <condition> | <condition>.<field>; unit: only when the value was typed in this unit; dpi and hours: days and hours from that condition to fixation, from the entries' days and times. A field given twice takes the first that is known.",
   "fields": [
     {
       "field": "slide",
@@ -17,6 +17,11 @@
     {
       "field": "moi",
       "from": "virus_infection.moi"
+    },
+    {
+      "field": "hours_post_infection",
+      "from": "virus_infection",
+      "hours": true
     },
     {
       "field": "hours_post_infection",

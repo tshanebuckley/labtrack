@@ -1,6 +1,6 @@
 //! The app, used as a person does: real clicks and typing in a window that isn't shown.
 
-use crate::shell::{Screen, Shell};
+use crate::shell::{Screen, Shell, Studies};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, App, AppContext as _, Entity, TestAppContext, Window, base::Root, px, size};
 use labtrack_core::{event::Class, library::Library, store::Store};
@@ -16,7 +16,10 @@ struct Bench<'a> {
 impl<'a> Bench<'a> {
     fn open(cx: &'a mut TestAppContext, demo: bool) -> Self {
         let folder = tempfile::tempdir().unwrap();
-        let lib = Library::built_in();
+        let mut lib = Library::built_in();
+        for unit in labtrack_core::demo::units() {
+            lib.save_unit(&folder.path().join("library"), unit).unwrap();
+        }
         let mut store = Store::open(&folder.path().join("t.db")).unwrap();
         store.set("initials", "SB").unwrap();
         if demo {
@@ -69,6 +72,14 @@ impl<'a> Bench<'a> {
             w.press(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, cx);
             w.input(text, cx);
         });
+    }
+    /// Choose the nth line of a menu.
+    fn pick(&mut self, id: &'static str, n: usize) {
+        self.press(id);
+        for _ in 0..=n {
+            self.run(|w, cx| w.press("down", cx));
+        }
+        self.run(|w, cx| w.press("enter", cx));
     }
     fn ok(&mut self) {
         self.press("ok");
@@ -136,6 +147,10 @@ fn wells_are_chosen_infected_and_lysed(cx: &mut TestAppContext) {
     b.ok();
     b.ask("do-take");
     b.press("sample-rna_lysate");
+    b.press("ok");
+    b.run(|w, _| assert!(w.within("dialog").try_find("error").is_some(), "a frozen sample needs its unit and box"));
+    b.pick("storage-unit", 0); // FRG-1, by name
+    b.fill("box", "RNA 2");
     b.ok();
     b.read(|s| {
         let (t, plate) = s.selected().unwrap();
@@ -143,6 +158,7 @@ fn wells_are_chosen_infected_and_lysed(cx: &mut TestAppContext) {
         let lysates: Vec<_> = t.nodes.iter().rev().take(2).collect();
         for l in lysates {
             assert_eq!(l.kind, "rna_lysate");
+            assert_eq!(l.location, "FRG-1 (4 °C), box RNA 2");
             assert!(l.exposures().iter().any(|x| x.text == "ZIKV MOI 0.5"), "{:?}", l.exposures());
         }
     });
@@ -172,6 +188,7 @@ fn slides_are_stained_on_one_sheet(cx: &mut TestAppContext) {
     b.ask("stain-ticked");
     b.fill("stain-0-0-target", "ICP8");
     b.fill("stain-0-0-color", "Green");
+    b.press("region-2"); // these slides have no third section
     b.fill("stain-0-1-target", "SOX2");
     b.fill("stain-0-1-color", "Red");
     b.ok();
@@ -197,4 +214,56 @@ fn every_screen_draws_with_and_without_data(cx: &mut TestAppContext) {
             b = Bench::open(b.cx, true);
         }
     }
+}
+
+#[gpui_kit::test]
+fn a_study_is_completed_found_and_reopened(cx: &mut TestAppContext) {
+    let mut b = Bench::open(cx, true);
+    let organoids = b.read(|s| s.active().find(|t| t.counted).map(|t| (t.id, t.nodes[0].id)).unwrap());
+    let shell = b.shell.clone();
+    b.run(|_, cx| shell.update(cx, |s, cx| s.select(organoids.0, Some(organoids.1), cx)));
+    b.ask("complete");
+    b.press("ok");
+    b.run(|w, _| assert!(w.within("dialog").try_find("error").is_some(), "dishes are still in culture"));
+    b.press("discard-growing");
+    b.ok();
+    assert_eq!(
+        b.read(|s| (s.studies, s.active().count(), s.store.track(organoids.0).unwrap().completed.is_some())),
+        (Studies::Completed, 1, true)
+    );
+    b.click("studies-active");
+    assert!(b.read(|s| s.selected().unwrap().0.completed.is_none()));
+    b.click("studies-completed");
+    b.run(|_, cx| shell.update(cx, |s, cx| s.select(organoids.0, Some(organoids.1), cx)));
+    b.ask("reopen");
+    b.ok();
+    assert_eq!(b.read(|s| (s.studies, s.active().count())), (Studies::Active, 2));
+}
+
+#[gpui_kit::test]
+fn a_storage_unit_is_added_where_it_is_needed(cx: &mut TestAppContext) {
+    let mut b = Bench::open(cx, true);
+    let vial = b.read(|s| {
+        s.store
+            .tracks()
+            .iter()
+            .flat_map(|t| t.nodes.iter().map(move |n| (t.id, n)))
+            .find(|(_, n)| n.kind == "frozen_vial")
+            .map(|(t, n)| (t, n.id))
+            .unwrap()
+    });
+    let shell = b.shell.clone();
+    b.run(|_, cx| shell.update(cx, |s, cx| s.select(vial.0, Some(vial.1), cx)));
+    b.ask("do-store");
+    b.pick("storage-unit", 3); // after the three there are: add one
+    b.fill("unit-id", "FRZ-7");
+    b.fill("unit-temperature", "\u{2212}80 °C"); // as copied from a document
+    b.fill("box", "Vials 1");
+    b.fill("time", "0:00");
+    b.ok();
+    b.read(|s| {
+        assert_eq!(s.lib.unit("FRZ-7").unwrap().temperature, -80.);
+        let node = s.store.track(vial.0).unwrap().node(vial.1).unwrap();
+        assert_eq!(node.location, "FRZ-7 (-80 °C), box Vials 1");
+    });
 }

@@ -46,10 +46,13 @@ fn default_folder() -> PathBuf {
 
 fn open(folder: &Path, demo: bool) -> labtrack_core::Result<(Store, Library)> {
     Library::prepare(&folder.join("library"))?;
-    let lib = Library::load(&folder.join("library"));
+    let mut lib = Library::load(&folder.join("library"));
     let mut store = Store::open(&folder.join("labtrack.db"))?;
     if demo && store.tracks().is_empty() {
-        demo::fill(&mut store, &Library::built_in())?;
+        for unit in demo::units() {
+            lib.save_unit(&folder.join("library"), unit)?;
+        }
+        demo::fill(&mut store, &lib)?;
         store.set("initials", "SB")?;
     }
     Ok((store, lib))

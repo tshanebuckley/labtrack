@@ -4,7 +4,7 @@
 use crate::form::value;
 use crate::look::{self, faint};
 use crate::sheet::Ask;
-use crate::shell::Shell;
+use crate::shell::{Shell, Studies};
 use chrono::NaiveDate;
 #[allow(unused_imports)]
 use gpui_kit::component::StyledExt as _;
@@ -62,10 +62,12 @@ fn place(t: &Track, opened: &std::collections::HashSet<(Uuid, String, NaiveDate)
             }
             let alike: Vec<Uuid> = list
                 .iter()
-                .filter(|m| m.class == Class::Sample && m.kind == n.kind && m.created == n.created && !children.contains_key(&Some(m.id)))
+                .filter(|m| {
+                    m.class == Class::Sample && m.kind == n.kind && m.created.date == n.created.date && !children.contains_key(&Some(m.id))
+                })
                 .map(|m| m.id)
                 .collect();
-            let key = at.map(|a| (a, n.kind.clone(), n.created));
+            let key = at.map(|a| (a, n.kind.clone(), n.created.date));
             let index = cards.len();
             if alike.len() > 2 && alike.contains(&n.id) && !key.as_ref().is_some_and(|k| opened.contains(k)) {
                 done.extend(&alike);
@@ -94,13 +96,27 @@ impl Shell {
     fn track_list(&self, cx: &mut Context<Self>) -> Div {
         let find = value(&self.find_track, cx).to_lowercase();
         let about = |t: &Track| t.about.values().map(|a| a.text.clone()).collect::<Vec<_>>().join(", ");
-        let shown = self.store.tracks().iter().filter(|t| format!("{} {}", t.name, about(t)).to_lowercase().contains(&find));
+        let words: Vec<&str> = find.split_whitespace().collect();
+        let done = self.studies == Studies::Completed;
+        let (shown, others): (Vec<&Track>, Vec<&Track>) =
+            self.store.tracks().iter().filter(|t| labtrack_core::report::is_about(t, &words)).partition(|t| t.completed.is_some() == done);
+        let nothing = shown.is_empty();
+        let others = if words.is_empty() { 0 } else { others.len() };
         let items: Vec<_> = shown
+            .into_iter()
             .map(|t| {
                 let (id, first) = (t.id, t.nodes.first().map(|n| n.id));
                 let on = self.track == Some(id);
                 let growing = t.nodes.iter().filter(|n| n.class == Class::Vessel && n.active()).count();
-                let growing = if growing == 0 { "nothing in culture".into() } else { format!("{growing} in culture") };
+                let growing = match (t.completed, growing) {
+                    (Some(_), _) => String::new(),
+                    (_, 0) => "nothing in culture".into(),
+                    (_, n) => format!("{n} in culture"),
+                };
+                let dates = match t.completed {
+                    Some(w) => format!("{} to {} {}", t.started, w.date, t.by),
+                    None => format!("Started {} {}", t.started, t.by),
+                };
                 div()
                     .id(SharedString::from(format!("track-{id}")))
                     .p_2p5()
@@ -112,7 +128,7 @@ impl Shell {
                     .when(!on, |d| d.hover(|s| s.bg(cx.theme().muted)))
                     .child(div().text_sm().font_semibold().child(t.name.clone()))
                     .child(faint(cx).child([about(t), growing].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")))
-                    .child(faint(cx).child(format!("Started {} {}", t.started, t.by)))
+                    .child(faint(cx).child(dates))
                     .on_click(cx.listener(move |this, _, _, cx| this.select(id, first, cx)))
             })
             .collect();
@@ -137,9 +153,33 @@ impl Shell {
                             .label("New tracking graph")
                             .on_click(cx.listener(|this, _, window, cx| this.ask(Ask::Start, window, cx))),
                     )
+                    .child(self.choose_studies(false, cx))
                     .child(Input::new(&self.find_track).id("find-track").cleanable(true)),
             )
-            .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(div().px_3().pb_3().flex().flex_col().gap_1().children(items)))
+            .child(
+                div().flex_1().min_h_0().overflow_y_scrollbar().child(
+                    div()
+                        .px_3()
+                        .pb_3()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .when(nothing, |d| {
+                            d.child(faint(cx).p_2().child(if words.is_empty() { "None yet." } else { "Nothing found here." }))
+                        })
+                        .children(items)
+                        .when(others > 0, |d| {
+                            let (to, name) = if done { (Studies::Active, "active") } else { (Studies::Completed, "completed") };
+                            d.child(
+                                Button::new("found-elsewhere")
+                                    .ghost()
+                                    .small()
+                                    .label(format!("{others} found in {name} studies"))
+                                    .on_click(cx.listener(move |this, _, _, cx| this.show_studies(to, cx))),
+                            )
+                        }),
+                ),
+            )
     }
 
     fn graph(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -253,7 +293,7 @@ impl Shell {
                 d.child(head(
                     "Day",
                     match t.age(today) {
-                        Some(n) if n != a => format!("{a} (now {n})"),
+                        Some(n) if n != a && t.completed.is_none() => format!("{a} (now {n})"),
                         _ => a.to_string(),
                     },
                 ))
@@ -288,6 +328,29 @@ impl Shell {
                                         cx.notify();
                                     },
                                 )))
+                            })
+                            .when_some(t.completed, |d, w| {
+                                d.child(
+                                    div()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_md()
+                                        .bg(cx.theme().muted)
+                                        .text_sm()
+                                        .child(format!("Completed {}", w.date)),
+                                )
+                            })
+                            .child(match t.completed {
+                                None => Button::new("complete")
+                                    .small()
+                                    .outline()
+                                    .label("Complete…")
+                                    .on_click(cx.listener(|this, _, window, cx| this.ask(Ask::Complete, window, cx))),
+                                Some(_) => Button::new("reopen")
+                                    .small()
+                                    .outline()
+                                    .label("Reopen…")
+                                    .on_click(cx.listener(|this, _, window, cx| this.ask(Ask::Reopen, window, cx))),
                             })
                             .child(
                                 Button::new("export-graph")

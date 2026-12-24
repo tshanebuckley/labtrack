@@ -7,14 +7,15 @@
 
 use crate::event::{Action, Draft, Event};
 use crate::{Result, error::refuse, state::Track};
-use chrono::{Local, NaiveDate, Utc};
+use chrono::{Local, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE events (
         id TEXT PRIMARY KEY,
@@ -29,7 +30,13 @@ const MIGRATIONS: &[&str] = &["
     CREATE INDEX events_track ON events (track);
     CREATE TRIGGER events_keep BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'events are never changed'); END;
     CREATE TRIGGER events_stay BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'events are never deleted'); END;
-"];
+",
+    "
+    -- 2 (labtrack 0.2): events have times and places, and studies are completed. The table is the same;
+    -- the number keeps labtrack 0.1, which can't read them, from opening the file.
+    CREATE INDEX events_date ON events (date);
+",
+];
 
 pub struct Store {
     db: Connection,
@@ -52,7 +59,8 @@ pub struct Graph {
     pub name: String,
     pub events: Vec<Event>,
 }
-const BUNDLE: u32 = 1;
+/// 2 (labtrack 0.2): times, places, completed studies. Files of version 1 are read too.
+const BUNDLE: u32 = 2;
 
 impl Store {
     pub fn open(path: &Path) -> Result<Store> {
@@ -120,13 +128,14 @@ impl Store {
         if draft.by.trim().is_empty() {
             refuse!("Initials are missing");
         }
-        if draft.date > Local::now().date_naive() {
-            refuse!("{} is in the future", draft.date);
+        if draft.at > Local::now() {
+            refuse!("{} is in the future", draft.at.format("%Y-%m-%d %H:%M"));
         }
         let event = Event {
             id: Uuid::now_v7(),
             track: draft.track,
-            date: draft.date,
+            date: draft.at.date_naive(),
+            at: Some(draft.at),
             by: draft.by.trim().into(),
             note: draft.note.trim().into(),
             recorded: Utc::now(),
@@ -143,8 +152,7 @@ impl Store {
         if why.trim().is_empty() {
             refuse!("Say why (it is kept with the entry)");
         }
-        let date = Local::now().date_naive();
-        let draft = Draft { track, date, by: by.into(), note: why.into(), action: Action::Voided { event } };
+        let draft = Draft { track, at: Local::now().fixed_offset(), by: by.into(), note: why.into(), action: Action::Voided { event } };
         self.record(draft)
             .map_err(|e| crate::Error::Rule(format!("It can't be taken back: {e}. If later entries depend on it, take those back first.")))
     }
@@ -179,8 +187,8 @@ impl Store {
     /// Bring graphs in. What is here already is skipped, so the same file, or a later one of the same
     /// graph, can be brought in again. All or nothing; returns how many entries were new.
     pub fn bring_in(&mut self, bundle: Bundle) -> Result<usize> {
-        if bundle.labtrack_graphs != BUNDLE {
-            refuse!("this file is of version {}; this labtrack reads {BUNDLE}", bundle.labtrack_graphs);
+        if !(1..=BUNDLE).contains(&bundle.labtrack_graphs) {
+            refuse!("this file is of version {}; this labtrack reads 1 to {BUNDLE}: update it", bundle.labtrack_graphs);
         }
         let mut added = vec![];
         let mut replayed = vec![];
@@ -256,11 +264,6 @@ fn migrate(db: &mut Connection, path: &Path, steps: &[&str]) -> Result<()> {
     tx.pragma_update(None, "user_version", steps.len())?;
     tx.commit()?;
     Ok(())
-}
-
-/// A day some days ago (for tests and the example data).
-pub fn days_ago(n: i64) -> NaiveDate {
-    Local::now().date_naive() - chrono::Duration::days(n)
 }
 
 #[cfg(test)]

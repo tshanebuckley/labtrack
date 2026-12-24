@@ -49,6 +49,7 @@ records the days itself), and `antibody_stain` has a `secondary`.
 | `fixes` | taking it is the fixation: gives the date fixed and the age |
 | `coverslip` | only from wells with a coverslip |
 | `seeds` | can go back into culture (a frozen vial) |
+| `frozen` | `true`: which storage unit and box it goes into has to be said |
 | `stored` | `false`: not a thing kept somewhere (an image) |
 | `stain` | the condition that says how it is stained |
 | `regions` | parts stained apart (`Left`, `Middle`, `Right`) |
@@ -59,6 +60,17 @@ The staining sheet is a table when the `stain` condition has the shape of LabelF
 a region and a list of stains. The stained slides are shown by the keys `sections`, `position`,
 `stains`, `target`, `dilution`, `host`, `secondary` and `color`.
 
+## storage/
+
+The lab's freezers, fridges and tanks; none is built in. Settings > Add a storage unit writes these files, and so does
+"Add a storage unit…" where something is stored.
+
+```json
+{ "id": "FRZ-2", "name": "Tall freezer, room 214", "temperature": -80.0 }
+```
+
+`temperature` is in °C. What was stored before a unit changed keeps the name and temperature it had then.
+
 ## tracks/
 
 What a tracking graph is of. `counted`: things are counted (organoids). `age`: it has an age in days. `passages`: it has passage
@@ -68,4 +80,5 @@ numbers. `about`: conditions asked for at the start. `vessel`: the one offered f
 
 The metadata recap gets for a stained slide: recap's `field`, and where it is `from`: `slide`, `age_days`,
 `fixed_on`, `stained_on`, `stains`, a condition's id (its text) or `condition.field`. `unit`: only when the value was
-typed in that unit. `dpi`: days from that condition to fixation. What isn't known is left out.
+typed in that unit. `dpi` and `hours`: days and hours from that condition to fixation, worked out
+from the entries. A field listed twice takes the first that is known. What isn't known is left out.

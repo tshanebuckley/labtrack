@@ -1,10 +1,11 @@
 //! The worksheets, start to finish, through the same functions the app calls.
 
-use labtrack_core::event::{Action, Target};
+use chrono::NaiveDate;
+use labtrack_core::event::{Action, Target, moment};
 use labtrack_core::library::Library;
 use labtrack_core::make::{self, *};
 use labtrack_core::state::in_short;
-use labtrack_core::store::{Store, days_ago};
+use labtrack_core::store::Store;
 use labtrack_core::{Record, demo, report};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -12,13 +13,26 @@ use uuid::Uuid;
 fn rec(v: Value) -> Record {
     v.as_object().unwrap().clone()
 }
+fn days_ago(n: i64) -> NaiveDate {
+    chrono::Local::now().date_naive() - chrono::Duration::days(n)
+}
+/// At noon, some days ago; today, now.
 fn on(days: i64) -> Entry {
-    Entry { date: days_ago(days), by: "SB".into(), note: String::new() }
+    let at = if days == 0 { chrono::Local::now().fixed_offset() } else { moment(days_ago(days), "12:00").unwrap() };
+    Entry { at, by: "SB".into(), note: String::new() }
+}
+fn at(days: i64, time: &str) -> Entry {
+    Entry { at: moment(days_ago(days), time).unwrap(), ..on(days) }
+}
+fn put(unit: &str, box_name: &str) -> Option<Put> {
+    Some(Put { unit: unit.into(), box_name: box_name.into(), position: String::new() })
 }
 fn open() -> (tempfile::TempDir, Store, Library) {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(&tmp.path().join("labtrack.db")).unwrap();
-    (tmp, store, Library::built_in())
+    let mut lib = Library::built_in();
+    lib.storage = demo::units();
+    (tmp, store, lib)
 }
 fn dish(n: u32) -> NewVessel {
     NewVessel { vessel: "dish_6cm".into(), count: Some(n), ..Default::default() }
@@ -64,7 +78,7 @@ fn passage_and_fixation_keep_the_count() {
     assert!(e.contains("was used up on"), "{e}");
     // The age is the age on the day it was fixed: day 60, 15 days later.
     let row = report::rows(s.tracks()).into_iter().find(|r| r.node == tube).unwrap();
-    assert_eq!((row.age, row.fixed, row.conditions.as_str()), (Some(75), Some(days_ago(5)), "H9, Cortical"));
+    assert_eq!((row.age, row.fixed.map(|f| f.date), row.conditions.as_str()), (Some(75), Some(days_ago(5)), "H9, Cortical"));
 }
 
 #[test]
@@ -91,7 +105,14 @@ fn conditions_go_with_what_is_taken_and_not_back() {
     make::other(&mut s, t, on(5), Action::Withdrawn { applied: v, targets: vec![a.clone()] }).unwrap();
     let days = |s: &Store, x: &Target| -> Vec<(String, Option<i64>)> {
         let today = days_ago(0);
-        s.track(t).unwrap().spot(x).unwrap().exposures.iter().map(|e| (e.text.clone(), e.until.map(|u| (today - u).num_days()))).collect()
+        s.track(t)
+            .unwrap()
+            .spot(x)
+            .unwrap()
+            .exposures
+            .iter()
+            .map(|e| (e.text.clone(), e.until.map(|u| (today - u.date).num_days())))
+            .collect()
     };
     let a_days = [("A".to_string(), Some(8)), ("B".into(), None), ("Mock KOS MOI 0.1".into(), Some(5))];
     assert_eq!(days(&s, &a), a_days);
@@ -113,7 +134,14 @@ fn wells_are_tracked_one_by_one() {
     let (t, p) = culture(&mut s, &lib, "A1-B6", "row B");
     let w = |n: &str| Target::well(p, n);
     apply(&mut s, &lib, t, on(5), "virus_infection", virus("Zika virus"), vec![w("A1"), w("A2"), w("B1")]).unwrap();
-    let take_ = |sample: &str, from: Vec<Target>, pooled| Take { sample: sample.into(), from, pooled, copies: 1, ..Default::default() };
+    let take_ = |sample: &str, from: Vec<Target>, pooled| Take {
+        sample: sample.into(),
+        from,
+        pooled,
+        copies: 1,
+        place: put("FRZ-1", "7"),
+        ..Default::default()
+    };
     // Imaging leaves the well; a lysate uses it up; two wells can go into one tube.
     take(&mut s, &lib, t, on(4), take_("imaging", vec![w("A1")], false)).unwrap();
     assert_eq!(take(&mut s, &lib, t, on(3), take_("rna_lysate", vec![w("A1"), w("A3")], false)).unwrap().len(), 2);
@@ -142,11 +170,11 @@ fn a_vial_is_thawed_once() {
         &lib,
         t,
         on(8),
-        Take { sample: "frozen_vial".into(), from: vec![f.clone()], copies: 3, location: "LN2".into(), ..Default::default() },
+        Take { sample: "frozen_vial".into(), from: vec![f.clone()], copies: 3, place: put("LN2-1", "3"), ..Default::default() },
     )
     .unwrap();
     assert_eq!(v.len(), 3);
-    assert_eq!(s.track(t).unwrap().node(v[2]).unwrap().location, "LN2");
+    assert_eq!(s.track(t).unwrap().node(v[2]).unwrap().location, "LN2-1 (-196 °C), box 3");
     let thaw =
         |s: &mut Store| passage(s, &lib, t, on(1), Passage { from: vec![Target::node(v[0])], to: vec![flask.clone()], used_up: true });
     thaw(&mut s).unwrap();
@@ -247,9 +275,10 @@ fn recap_gets_what_is_known() {
     assert_eq!(slide["viral_strain"], "KOS");
     assert_eq!(slide["moi"], json!(0.1));
     assert_eq!(slide["days_post_infection"], 4);
+    assert_eq!(slide["hours_post_infection"], 96);
     assert_eq!(slide["organoid_age_days"], 71); // day 55 on the 24th day ago, fixed 8 days ago
     assert!(slide["stains"].as_str().unwrap().contains("ICP8 1:500 Mouse Alexa Fluor 488 Green"));
-    assert!(!slide.contains_key("treatment") && !slide.contains_key("hours_post_infection"));
+    assert!(!slide.contains_key("treatment"));
     let cover = get("CV-0003"); // well D5: virus and acyclovir
     assert_eq!(cover["treatment"], "Acyclovir 50 µM");
     assert!(!cover.contains_key("organoid_age_days") && !cover.contains_key("stains"));
@@ -278,4 +307,114 @@ fn a_coverslip_has_no_region_to_name() {
     let (_, block) = find(&s, "BL-0001");
     let e = make::stain(&mut s, &lib, t, on(1), "panel", one(good), vec![Target::node(block)]).unwrap_err().to_string();
     assert!(e.contains("BL-0001 can't be stained"), "{e}");
+}
+
+#[test]
+fn hours_count_and_order_the_day() {
+    let (_tmp, mut s, lib) = open();
+    let (t, source) = organoids(&mut s, &lib, 20);
+    // Typed in the wrong order: the virus went on at 9:30, before the 14:00 fixation.
+    let tube = Target::node(take(&mut s, &lib, t, at(5, "14:00"), fix(&source, 2)).unwrap()[0]);
+    apply(&mut s, &lib, t, at(5, "9:30"), "virus_infection", virus("Zika virus"), vec![source.clone()]).unwrap();
+    apply(&mut s, &lib, t, at(5, "15:00"), "treatment", rec(json!({"agents": [{"name": "DMSO"}]})), vec![source.clone()]).unwrap();
+    let track = s.track(t).unwrap();
+    let texts: Vec<_> = track.spot(&tube).unwrap().exposures.iter().map(|x| x.name.as_str()).collect();
+    assert_eq!(texts, ["Virus infection"]);
+    let fields: Record = report::recap_fields(track, track.node(tube.node).unwrap(), &lib).into_iter().collect();
+    assert_eq!((&fields["hours_post_infection"], &fields["days_post_infection"]), (&json!(4.5), &json!(0)));
+    // Before the dish was there, on the same day:
+    let e = apply(&mut s, &lib, t, at(20, "8:00"), "virus_infection", virus("Mock"), vec![source]).unwrap_err().to_string();
+    assert!(e.contains("before the start"), "{e}");
+    for (text, ok) in [("14:30", true), ("1430", true), ("2:30 PM", true), ("", false), ("25:00", false), ("noon", false)] {
+        assert_eq!(moment(days_ago(1), text).is_ok(), ok, "{text}");
+    }
+}
+
+/// What labtrack 0.1.0 wrote (no times, places as text) is read as it is.
+#[test]
+fn entries_of_the_first_version_still_open() {
+    let (tmp, mut s, lib) = open();
+    let (t, source) = organoids(&mut s, &lib, 5);
+    apply(&mut s, &lib, t, on(9), "virus_infection", virus("Zika virus"), vec![source.clone()]).unwrap();
+    let mut bundle = serde_json::to_value(s.bundle(None)).unwrap();
+    for e in bundle["graphs"][0]["events"].as_array_mut().unwrap() {
+        e.as_object_mut().unwrap().remove("at");
+    }
+    let mut old = bundle["graphs"][0]["events"][1].clone();
+    old["id"] = json!(Uuid::now_v7());
+    old["action"] = json!("stored");
+    old["nodes"] = json!([source.node]);
+    old["location"] = json!("4 °C fridge");
+    bundle["graphs"][0]["events"].as_array_mut().unwrap().push(old);
+    let mut b = Store::open(&tmp.path().join("old.db")).unwrap();
+    b.bring_in(serde_json::from_value(bundle).unwrap()).unwrap();
+    let node = b.track(t).unwrap().node(source.node).unwrap().clone();
+    assert_eq!(
+        (node.location.as_str(), node.place.is_none(), node.exposures()[0].from.to_string()),
+        ("4 °C fridge", true, days_ago(9).to_string())
+    );
+    // A new entry, with its time, goes on from there.
+    let tube = take(&mut b, &lib, t, at(5, "14:00"), fix(&source, 2)).unwrap()[0];
+    let track = b.track(t).unwrap();
+    let fields: Record = report::recap_fields(track, track.node(tube).unwrap(), &lib).into_iter().collect();
+    assert!(fields["days_post_infection"] == 4 && !fields.contains_key("hours_post_infection"));
+}
+
+#[test]
+fn frozen_samples_say_their_unit_and_box() {
+    let (_tmp, mut s, lib) = open();
+    let (t, p) = culture(&mut s, &lib, "A1-A4", "none");
+    let mut lyse = |well: &str, place| {
+        take(&mut s, &lib, t, on(2), Take { sample: "rna_lysate".into(), from: vec![Target::well(p, well)], place, ..Default::default() })
+    };
+    for place in [None, put("FRZ-1", " ")] {
+        assert!(lyse("A1", place).unwrap_err().to_string().contains("which storage unit and box"));
+    }
+    assert!(lyse("A1", put("FRZ-9", "1")).unwrap_err().to_string().contains("Choose a storage unit"));
+    let tube = lyse("A1", put("frz-1", "RNA 2")).unwrap()[0];
+    let row = |s: &Store| report::rows(s.tracks()).into_iter().find(|r| r.node == tube).unwrap();
+    let place = row(&s).place;
+    assert_eq!(
+        (place.unit.as_str(), place.unit_name.as_str(), place.temperature, place.box_name.as_str()),
+        ("FRZ-1", "Tall freezer", Some(-80.), "RNA 2")
+    );
+    make::put(&mut s, &lib, t, on(1), vec![tube], &Put { unit: "LN2-1".into(), box_name: "9".into(), position: "C3".into() }).unwrap();
+    assert_eq!(row(&s).location, "LN2-1 (-196 °C), box 9, C3");
+    assert!(
+        make::put(&mut s, &lib, t, on(1), vec![tube], &put("LN2-1", "").unwrap()).unwrap_err().to_string().contains("Name the box RL-0001")
+    );
+    let csv = report::csv(&report::rows(s.tracks())).unwrap();
+    assert!(csv.contains(",LN2-1,-196,9,C3,"), "{csv}");
+}
+
+#[test]
+fn a_completed_study_keeps_its_samples() {
+    let (_tmp, mut s, lib) = open();
+    let (t, source) = organoids(&mut s, &lib, 6);
+    let tube = take(&mut s, &lib, t, on(9), fix(&source, 2)).unwrap()[0];
+    let e = make::complete(&mut s, t, on(5), false).unwrap_err().to_string();
+    assert!(e.contains("still in culture: D-0001"), "{e}");
+    make::complete(&mut s, t, on(5), true).unwrap();
+    assert!(s.track(t).unwrap().completed.is_some() && !s.track(t).unwrap().spot(&source).unwrap().active());
+    make::put(&mut s, &lib, t, on(4), vec![tube], &put("FRG-1", "").unwrap()).unwrap();
+    let embed =
+        Take { sample: "oct_block".into(), from: vec![Target::node(tube)], count: Some(1), place: put("FRZ-1", "1"), ..Default::default() };
+    let e = take(&mut s, &lib, t, on(3), embed.clone()).unwrap_err().to_string();
+    assert!(e.contains("completed on") && e.contains("reopen it first"), "{e}");
+    // Something that was forgotten, from before it was completed, can still be recorded.
+    take(&mut s, &lib, t, on(6), embed.clone()).unwrap();
+    make::other(&mut s, t, on(2), Action::Reopened).unwrap();
+    take(&mut s, &lib, t, on(1), embed).unwrap();
+}
+
+#[test]
+fn studies_are_found_by_what_was_done() {
+    let (_tmp, mut s, lib) = open();
+    demo::fill(&mut s, &lib).unwrap();
+    let found = |words: &[&str]| s.tracks().iter().filter(|t| report::is_about(t, words)).map(|t| t.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(found(&["prvabc59", "wtc-11"]), ["Zika virus pilot"]);
+    assert_eq!(found(&["acyclovir"]).len(), 2);
+    assert_eq!(found(&["map2"]), ["Cortical organoids, HSV-1 and acyclovir"]);
+    assert_eq!(found(&["written up"]), ["Zika virus pilot"]);
+    assert!(found(&["acyclovir", "zika"]).is_empty());
 }

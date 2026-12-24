@@ -7,11 +7,13 @@ use crate::look::{self, faint};
 use chrono::NaiveDate;
 #[allow(unused_imports)]
 use gpui_kit::component::StyledExt as _;
-use gpui_kit::component::{ActiveTheme, WindowExt, input::Input, input::InputState, notification::Notification};
+use gpui_kit::component::{
+    ActiveTheme, Selectable, Sizable, WindowExt, button::Button, input::Input, input::InputState, notification::Notification,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use labtrack_core::event::Target;
-use labtrack_core::library::Library;
+use labtrack_core::library::{Library, StorageUnit};
 use labtrack_core::state::{Body, Node, Track};
 use labtrack_core::store::Store;
 use std::collections::{BTreeSet, HashSet};
@@ -35,6 +37,24 @@ const SCREENS: [(Screen, &str, &str); 5] = [
     (Screen::Settings, "nav-settings", "Settings"),
 ];
 
+/// Which studies are shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Studies {
+    Active,
+    Completed,
+    All,
+}
+
+impl Studies {
+    pub fn has(self, completed: bool) -> bool {
+        match self {
+            Studies::Active => !completed,
+            Studies::Completed => completed,
+            Studies::All => true,
+        }
+    }
+}
+
 pub struct Shell {
     pub store: Store,
     pub lib: Rc<Library>,
@@ -45,6 +65,8 @@ pub struct Shell {
     /// The wells chosen on the selected plate.
     pub wells: BTreeSet<String>,
     pub initials: Entity<InputState>,
+    /// Tracking and Samples: active studies, or completed ones.
+    pub studies: Studies,
     pub find_track: Entity<InputState>,
     pub find_sample: Entity<InputState>,
     /// Samples screen: the kind shown (none: all), and whether those used up are.
@@ -75,8 +97,9 @@ impl Shell {
             cx.observe(&find_track, |_, _, cx| cx.notify()),
             cx.observe(&find_sample, |_, _, cx| cx.notify()),
         ];
-        let track = store.tracks().first().map(|t| t.id);
-        let node = store.tracks().first().and_then(|t| t.nodes.first()).map(|n| n.id);
+        let first = store.tracks().iter().find(|t| t.completed.is_none());
+        let track = first.map(|t| t.id);
+        let node = first.and_then(|t| t.nodes.first()).map(|n| n.id);
         Self {
             store,
             lib: Rc::new(lib),
@@ -86,6 +109,7 @@ impl Shell {
             node,
             wells: BTreeSet::new(),
             initials,
+            studies: Studies::Active,
             find_track,
             find_sample,
             kind: None,
@@ -104,12 +128,59 @@ impl Shell {
         if screen == Screen::Plates && !self.selected().is_some_and(|(_, n)| plate(&n)) {
             // The plate of this graph, else the latest one.
             let here = self.track.and_then(|t| self.store.track(t));
-            let found = here.into_iter().chain(self.store.tracks()).find_map(|t| Some((t.id, t.nodes.iter().rfind(plate)?.id)));
+            let found = here
+                .into_iter()
+                .filter(|t| t.completed.is_none())
+                .chain(self.active())
+                .find_map(|t| Some((t.id, t.nodes.iter().rfind(plate)?.id)));
             if let Some((t, n)) = found {
                 self.select(t, Some(n), cx);
             }
         }
         cx.notify();
+    }
+
+    /// The studies going on now.
+    pub fn active(&self) -> impl Iterator<Item = &Track> {
+        self.store.tracks().iter().filter(|t| t.completed.is_none())
+    }
+
+    /// Add or change a storage unit; every screen has it at once.
+    pub fn save_unit(&mut self, unit: StorageUnit) -> labtrack_core::Result<()> {
+        Rc::make_mut(&mut self.lib).save_unit(&self.folder.join("library"), unit)
+    }
+
+    /// A study was completed or reopened: keep it in view, in the list it is in now.
+    pub fn after_status(&mut self, track: Uuid) {
+        if let Some(t) = self.store.track(track) {
+            self.studies = if t.completed.is_some() { Studies::Completed } else { Studies::Active };
+        }
+    }
+
+    pub fn show_studies(&mut self, which: Studies, cx: &mut Context<Self>) {
+        self.studies = which;
+        if self.screen == Screen::Tracking && !self.selected().is_some_and(|(t, _)| which.has(t.completed.is_some())) {
+            let first = self.store.tracks().iter().find(|t| which.has(t.completed.is_some()));
+            if let Some((t, n)) = first.map(|t| (t.id, t.nodes.first().map(|n| n.id))) {
+                self.select(t, n, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Active, Completed (and All), to choose which studies a screen shows.
+    pub fn choose_studies(&self, all: bool, cx: &mut Context<Self>) -> Div {
+        let choices = [
+            (Studies::Active, "studies-active", "Active"),
+            (Studies::Completed, "studies-completed", "Completed"),
+            (Studies::All, "studies-all", "All"),
+        ];
+        div().flex().gap_1().children(choices.into_iter().filter(|c| all || c.0 != Studies::All).map(|(which, id, name)| {
+            let on = self.studies == which || (!all && self.studies == Studies::All && which == Studies::Active);
+            Button::new(id).small().label(name).selected(on).on_click(cx.listener(move |this, _, _, cx| {
+                this.show_studies(which, cx);
+            }))
+        }))
     }
 
     pub fn selected(&self) -> Option<(&Track, &Node)> {

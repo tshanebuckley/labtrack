@@ -13,17 +13,19 @@ frozen vials. A desktop app in Rust, with [GPUI](https://gpui.rs).
 
 | Screen | |
 | --- | --- |
-| **Tracking** | The tracking worksheet: source plate, passage plates, fixation. What remains is worked out, not typed. |
+| **Tracking** | The tracking worksheet: source plate, passage plates, fixation. What remains is worked out, not typed. Studies are active or completed; completed ones are out of the way and can be searched. |
 | **Plates** | 6, 12, 24 and 48-well plates. Each well has its own conditions, coverslip, and samples taken. |
-| **Fixed & samples** | The fixed organoid inventory (age, collection date, date fixed, conditions), filled in by itself, with every other sample. CSV export. |
-| **Staining** | The staining worksheet: slides (L, C, R) and coverslips, one sheet for all that are stained alike. Metadata for [recap](https://github.com/tshanebuckley/recap). |
+| **Fixed & samples** | The fixed organoid inventory (age, collection date, date fixed, conditions), filled in by itself, with every other sample and where it is: storage unit, temperature, box. CSV export. |
+| **Staining** | The staining worksheet: slides (any of L, M, R) and coverslips, one sheet for all that are stained alike. Metadata for [recap](https://github.com/tshanebuckley/recap). |
 
 | | |
 | --- | --- |
 | ![Plates](docs/images/plates.png) | ![Staining](docs/images/staining.png) |
 
-- **Every condition has its days.** Medium, infection and treatment are applied on a date and withdrawn, or
-  replaced (medium), on a date. A dish or sample takes its source's conditions with it.
+- **Every condition has its days and times.** Medium, infection and treatment are applied on a date and withdrawn, or
+  replaced (medium), at a time; recap gets the hours post infection worked out from them. A dish or sample takes its source's conditions with it.
+- **Frozen samples say where they are.** Storage units (an ID, a name, a temperature) are added in Settings or on the spot;
+  blocks, lysates and vials need a unit and a box.
 - **Mistakes are corrected, not erased.** *Correct* in the history takes an entry back; it stays readable, with the reason.
 - **What can't be is refused:** more organoids taken than there were, a well used twice, a date before the dish was made.
 - **What is tracked is in JSON files,** conditions in [LabelForge](https://github.com/tshanebuckley/LabelForge)'s own format:
@@ -66,7 +68,7 @@ The fields are recap's own (`viral_strain`, `moi`, `organoid_age_days`...); `lib
 
 - Run and clicked through on Linux only. The Windows and macOS builds are set up in GitHub Actions but have not run yet.
 - One computer, one window at a time. Initials say who did something; there are no accounts.
-- Dates are days, without the time. An infection's hours post infection can be typed with it.
+- Times are the computer's clock. Entries made with 0.1 have days only.
 - No label printing and no phone link yet.
 
 ## More

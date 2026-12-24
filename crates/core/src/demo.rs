@@ -1,22 +1,34 @@
 //! Made-up example data, recorded through the same functions as real entries (`labtrack --demo`).
 
 use crate::event::{Action, Target};
-use crate::library::Library;
+use crate::library::{Library, StorageUnit};
 use crate::make::{self, *};
-use crate::store::{Store, days_ago};
+use crate::store::Store;
 use crate::{Record, Result};
 use serde_json::{Value, json};
 
 fn rec(v: Value) -> Record {
     v.as_object().cloned().unwrap_or_default()
 }
+/// Some days ago, at the same time each day (an hour before now, so that the last day's isn't in the future).
 fn on(days: i64, by: &str, note: &str) -> Entry {
-    Entry { date: days_ago(days), by: by.into(), note: note.into() }
+    let at = chrono::Local::now().fixed_offset() - chrono::Duration::minutes(days * 24 * 60 + 60);
+    Entry { at, by: by.into(), note: note.into() }
+}
+fn put(unit: &str, box_name: &str, position: &str) -> Option<Put> {
+    Some(Put { unit: unit.into(), box_name: box_name.into(), position: position.into() })
+}
+
+/// The example lab's storage units.
+pub fn units() -> Vec<StorageUnit> {
+    let unit = |id: &str, name: &str, temperature| StorageUnit { id: id.into(), name: name.into(), temperature, note: String::new() };
+    vec![unit("FRZ-1", "Tall freezer", -80.), unit("FRG-1", "Bench fridge", 4.), unit("LN2-1", "Nitrogen tank", -196.)]
 }
 fn dish(vessel: &str, label: &str, count: u32) -> NewVessel {
     NewVessel { vessel: vessel.into(), label: label.into(), count: Some(count), ..Default::default() }
 }
 
+/// `lib` needs the example lab's `units`.
 pub fn fill(store: &mut Store, lib: &Library) -> Result<()> {
     let hsv = |strain: &str| rec(json!({"virus": "Herpes simplex virus 1", "strain": strain, "moi": "0.1"}));
     let acv = rec(json!({"agents": [{"name": "Acyclovir", "conc": "50", "conc_unit": "µM"}]}));
@@ -55,7 +67,7 @@ pub fn fill(store: &mut Store, lib: &Library) -> Result<()> {
         from: vec![Target::node(d[i])],
         count: Some(n),
         fields: rec(json!({"fixative": "4% PFA"})),
-        location: "4 °C fridge, rack 2".into(),
+        place: put("FRG-1", "Fixed tubes", ""),
         ..Default::default()
     };
     let mut tubes = vec![];
@@ -68,7 +80,7 @@ pub fn fill(store: &mut Store, lib: &Library) -> Result<()> {
             sample: "oct_block".into(),
             from: vec![Target::node(*tube)],
             count: Some(2),
-            location: format!("-80 °C, box 4, A{}", i + 1),
+            place: put("FRZ-1", "OCT 4", &format!("A{}", i + 1)),
             ..Default::default()
         };
         let block = take(store, lib, t, on(6, "LD", ""), block)?;
@@ -77,7 +89,7 @@ pub fn fill(store: &mut Store, lib: &Library) -> Result<()> {
             from: vec![Target::node(block[0])],
             copies: 3,
             fields: rec(json!({"thickness": "20", "thickness_unit": "µm", "per_section": "2"})),
-            location: "-80 °C, slide box 11".into(),
+            place: put("FRZ-1", "Slides 11", ""),
             ..Default::default()
         };
         slides.push(take(store, lib, t, on(5, "LD", ""), cut)?);
@@ -117,7 +129,14 @@ pub fn fill(store: &mut Store, lib: &Library) -> Result<()> {
     apply(store, lib, c, on(5, "SB", ""), "virus_infection", hsv("17syn+"), wells("A3-D6")?)?;
     apply(store, lib, c, on(5, "SB", ""), "treatment", acv, wells("A5-D6")?)?;
     let from = |sample: &str, text: &str, pooled| -> Result<Take> {
-        Ok(Take { sample: sample.into(), from: wells(text)?, copies: 1, pooled, location: "-80 °C, box 7".into(), ..Default::default() })
+        Ok(Take {
+            sample: sample.into(),
+            from: wells(text)?,
+            copies: 1,
+            pooled,
+            place: put("FRZ-1", "Lysates 7", ""),
+            ..Default::default()
+        })
     };
     take(store, lib, c, on(3, "LD", "Before lysis"), from("imaging", "A1, A3, A5", false)?)?;
     take(store, lib, c, on(3, "LD", ""), from("rna_lysate", "row A", false)?)?;
@@ -128,9 +147,32 @@ pub fn fill(store: &mut Store, lib: &Library) -> Result<()> {
         from: vec![Target::node(v[1])],
         copies: 4,
         fields: rec(json!({"cells": "1e6", "freezing_medium": "CryoStor CS10"})),
-        location: "LN2 tank 1, box 3".into(),
+        place: put("LN2-1", "NPC 3", ""),
         ..Default::default()
     };
     take(store, lib, c, on(1, "SB", ""), vials)?;
+
+    // An earlier study, completed: its slides and tubes are still in the freezer.
+    let about = [("organoid_type".into(), rec(json!({"value": "Cerebral"}))), ("cell_line".into(), rec(json!({"value": "WTC-11"})))].into();
+    let old = Start {
+        kind: "organoid".into(),
+        name: "Zika virus pilot".into(),
+        day: Some(40),
+        about,
+        vessels: vec![dish("dish_6cm", "Infected", 6)],
+    };
+    let old = start(store, lib, on(80, "LD", ""), old)?;
+    let source = store.track(old).map(|t| t.nodes[0].id).unwrap_or_default();
+    let zika = rec(json!({"virus": "Zika virus", "strain": "PRVABC59", "moi": "0.5"}));
+    apply(store, lib, old, on(78, "LD", ""), "virus_infection", zika, vec![Target::node(source)])?;
+    let tube = Take {
+        sample: "fixed_organoids".into(),
+        from: vec![Target::node(source)],
+        count: Some(6),
+        place: put("FRG-1", "Fixed tubes", ""),
+        ..Default::default()
+    };
+    take(store, lib, old, on(75, "LD", ""), tube)?;
+    make::complete(store, old, on(60, "LD", "Written up"), false)?;
     Ok(())
 }

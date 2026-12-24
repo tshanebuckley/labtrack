@@ -5,21 +5,21 @@ use crate::condition::{Condition, FieldKind, check_fields, render_fields, text};
 use crate::event::*;
 use crate::library::{Form, Library, Takes, Vessel};
 use crate::{Record, Result, error::refuse, state::Track, store::Store, wells};
-use chrono::NaiveDate;
+use chrono::{DateTime, FixedOffset};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// When, who, and anything else worth saying.
 #[derive(Debug, Clone)]
 pub struct Entry {
-    pub date: NaiveDate,
+    pub at: DateTime<FixedOffset>,
     pub by: String,
     pub note: String,
 }
 
 impl Entry {
     fn draft(self, track: Uuid, action: Action) -> Draft {
-        Draft { track, date: self.date, by: self.by, note: self.note, action }
+        Draft { track, at: self.at, by: self.by, note: self.note, action }
     }
 }
 
@@ -180,6 +180,48 @@ pub fn passage(store: &mut Store, lib: &Library, track: Uuid, entry: Entry, form
     Ok(ids)
 }
 
+/// Where something is put: one of the library's storage units, a box, a position in it.
+#[derive(Debug, Clone, Default)]
+pub struct Put {
+    pub unit: String,
+    pub box_name: String,
+    pub position: String,
+}
+
+impl Put {
+    fn place(&self, lib: &Library) -> Result<Place> {
+        let Some(u) = lib.unit(self.unit.trim()) else { refuse!("Choose a storage unit") };
+        Ok(Place {
+            unit: u.id.clone(),
+            unit_name: u.name.clone(),
+            temperature: Some(u.temperature),
+            box_name: self.box_name.trim().into(),
+            position: self.position.trim().into(),
+        })
+    }
+}
+
+/// Put things somewhere (else).
+pub fn put(store: &mut Store, lib: &Library, track: Uuid, entry: Entry, nodes: Vec<Uuid>, form: &Put) -> Result<Uuid> {
+    let place = form.place(lib)?;
+    let t = known(store, track)?;
+    let frozen = nodes.iter().filter_map(|n| t.node(*n)).find(|n| lib.sample(&n.kind).is_some_and(|s| s.frozen));
+    if let Some(n) = frozen.filter(|_| place.box_name.is_empty()) {
+        refuse!("Name the box {} is in", n.code);
+    }
+    store.record(entry.draft(track, Action::Stored { nodes, location: place.text(), place: Some(place) }))
+}
+
+/// The study is done. What is still in culture is discarded first, if `discard` says so.
+pub fn complete(store: &mut Store, track: Uuid, entry: Entry, discard: bool) -> Result<Uuid> {
+    let t = known(store, track)?;
+    let growing: Vec<Target> = t.nodes.iter().filter(|n| n.class == Class::Vessel).flat_map(|n| n.targets()).collect();
+    if discard && !growing.is_empty() && t.completed.is_none() {
+        store.record(entry.clone().draft(track, Action::Discarded { targets: growing }))?;
+    }
+    store.record(entry.draft(track, Action::Completed))
+}
+
 /// Fixing, embedding, sectioning, lysing, freezing, imaging: one sample from each source, or one
 /// from all of them together.
 #[derive(Debug, Clone, Default)]
@@ -193,7 +235,8 @@ pub struct Take {
     pub pooled: bool,
     pub label: String,
     pub fields: Record,
-    pub location: String,
+    /// Where it is put; a frozen sample has to have a unit and a box.
+    pub place: Option<Put>,
 }
 
 pub fn take(store: &mut Store, lib: &Library, track: Uuid, entry: Entry, form: Take) -> Result<Vec<Uuid>> {
@@ -225,6 +268,10 @@ pub fn take(store: &mut Store, lib: &Library, track: Uuid, entry: Entry, form: T
         true => vec![form.from.clone()],
         false => form.from.iter().map(|x| vec![x.clone()]).collect(),
     };
+    let place = form.place.as_ref().filter(|_| s.stored).map(|p| p.place(lib)).transpose()?;
+    if s.frozen && place.as_ref().is_none_or(|p| p.box_name.is_empty()) {
+        refuse!("{}: say which storage unit and box it goes into", s.name);
+    }
     let mut codes = codes(store);
     let mut nodes = vec![];
     for group in groups {
@@ -248,11 +295,11 @@ pub fn take(store: &mut Store, lib: &Library, track: Uuid, entry: Entry, form: T
     }
     let ids: Vec<Uuid> = nodes.iter().map(|n| n.id).collect();
     let used_up = s.takes == Takes::All || (s.takes == Takes::Count && !counted);
-    let (date, by) = (entry.date, entry.by.clone());
+    let (at, by) = (entry.at, entry.by.clone());
     store.record(entry.draft(track, Action::Derived { nodes, used_up }))?;
-    if !form.location.trim().is_empty() && s.stored {
-        let stored = Action::Stored { nodes: ids.clone(), location: form.location.trim().into() };
-        store.record(Entry { date, by, note: String::new() }.draft(track, stored))?;
+    if let Some(place) = place {
+        let stored = Action::Stored { nodes: ids.clone(), location: place.text(), place: Some(place) };
+        store.record(Entry { at, by, note: String::new() }.draft(track, stored))?;
     }
     Ok(ids)
 }
@@ -330,10 +377,9 @@ fn applied(
     store.record(entry.draft(track, action))
 }
 
-/// Withdraw, count, store, discard, note.
+/// Withdraw, count, discard, note, reopen.
 pub fn other(store: &mut Store, track: Uuid, entry: Entry, action: Action) -> Result<Uuid> {
     match &action {
-        Action::Stored { location, .. } if location.trim().is_empty() => refuse!("Say where it is stored"),
         Action::Noted { .. } if entry.note.trim().is_empty() => refuse!("The note is empty"),
         _ => store.record(entry.draft(track, action)),
     }

@@ -16,5 +16,6 @@
     }
   ],
   "description": "Fixed organoids embedded in OCT.",
+  "frozen": true,
   "order": 1
 }

@@ -35,8 +35,7 @@ fn groups(n: &Node) -> Vec<(String, Vec<String>)> {
 impl Shell {
     pub fn plates(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let is_plate = |n: &&Node| matches!(n.body, Body::Wells(_));
-        let all: Vec<(&Track, &Node)> =
-            self.store.tracks().iter().flat_map(|t| t.nodes.iter().filter(is_plate).map(move |n| (t, n))).collect();
+        let all: Vec<(&Track, &Node)> = self.active().flat_map(|t| t.nodes.iter().filter(is_plate).map(move |n| (t, n))).collect();
         if all.is_empty() {
             return div()
                 .size_full()

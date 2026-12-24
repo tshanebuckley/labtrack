@@ -1,10 +1,15 @@
 //! Settings: where the data is, the library, and tracking graphs in and out.
 
 use crate::look::faint;
-use crate::shell::Shell;
+use crate::sheet::Ask;
+use crate::shell::{Screen, Shell, Studies};
 #[allow(unused_imports)]
 use gpui_kit::component::StyledExt as _;
-use gpui_kit::component::{ActiveTheme, Sizable, button::Button, scroll::ScrollableElement};
+use gpui_kit::component::{
+    ActiveTheme, Sizable,
+    button::{Button, ButtonVariants},
+    scroll::ScrollableElement,
+};
 use gpui_kit::*;
 use labtrack_core::library::Library;
 use labtrack_core::store::Bundle;
@@ -67,6 +72,54 @@ impl Shell {
             .iter()
             .map(|p| div().px_3().py_2().rounded_md().bg(rgb(0xFDECEA)).text_color(rgb(0x9B1C1C)).text_sm().child(p.clone()))
             .collect();
+        let units: Vec<Div> = lib
+            .storage
+            .iter()
+            .map(|u| {
+                let kept: Vec<_> = self
+                    .store
+                    .tracks()
+                    .iter()
+                    .flat_map(|t| &t.nodes)
+                    .filter(|n| n.active())
+                    .filter_map(|n| n.place.as_ref())
+                    .filter(|p| p.unit.eq_ignore_ascii_case(&u.id))
+                    .collect();
+                let boxes: std::collections::BTreeSet<&str> = kept.iter().map(|p| p.box_name.as_str()).filter(|b| !b.is_empty()).collect();
+                let (id, find) = (u.id.clone(), u.id.clone());
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .text_sm()
+                    .child(div().w(px(130.)).flex_none().font_semibold().child(u.id.clone()))
+                    .child(div().w(px(80.)).flex_none().child(format!("{} °C", u.temperature)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child([u.name.clone(), u.note.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")),
+                    )
+                    .child(faint(cx).child({
+                        let s = |n: usize| if n == 1 { "" } else { "s" };
+                        format!("{} sample{}, {} box{}", kept.len(), s(kept.len()), boxes.len(), if boxes.len() == 1 { "" } else { "es" })
+                    }))
+                    .child(Button::new(SharedString::from(format!("see-{id}"))).ghost().xsmall().label("See what is in it").on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.find_sample.update(cx, |s, cx| s.set_value(find.clone(), window, cx));
+                            (this.kind, this.studies) = (None, Studies::All);
+                            this.open(Screen::Samples, cx);
+                        }),
+                    ))
+                    .child(
+                        Button::new(SharedString::from(format!("change-{id}")))
+                            .ghost()
+                            .xsmall()
+                            .label("Change")
+                            .on_click(cx.listener(move |this, _, window, cx| this.ask(Ask::Unit(Some(id.clone())), window, cx))),
+                    )
+            })
+            .collect();
         let library = self.folder.join("library");
         div().size_full().overflow_y_scrollbar()
             .child(
@@ -77,6 +130,11 @@ impl Shell {
                             .child(line("File", self.store.path().display().to_string()))
                             .child(line("Holds", format!("{} tracking graphs, {events} entries", self.store.tracks().len())))
                             .child(faint(cx).child("Keep this file on this computer, not on a shared drive: a database on a shared drive can be damaged.")),
+                    )
+                    .child(
+                        part("Storage units")
+                            .children(units)
+                            .child(div().flex().child(Button::new("add-unit").small().outline().label("Add a storage unit").on_click(cx.listener(|this, _, window, cx| this.ask(Ask::Unit(None), window, cx))))),
                     )
                     .child(
                         part("Library: what can be tracked and recorded")

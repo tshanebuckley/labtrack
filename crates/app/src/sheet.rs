@@ -17,11 +17,12 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use labtrack_core::condition::{Condition, FieldKind};
-use labtrack_core::event::{Action, Class, Target};
-use labtrack_core::library::{Form, Library, Sample, Takes};
-use labtrack_core::make::{self, Entry, NewVessel, Passage, Start, Take};
+use labtrack_core::event::{Action, Class, Place, Target, moment, time_now};
+use labtrack_core::library::{Form, Library, Sample, StorageUnit, Takes};
+use labtrack_core::make::{self, Entry, NewVessel, Passage, Put, Start, Take};
 use labtrack_core::{Error, Record};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use uuid::Uuid;
 
@@ -39,6 +40,25 @@ pub enum Ask {
     Void(Uuid),
     /// Stain these slides and coverslips.
     Stain(Vec<(Uuid, Uuid)>),
+    Complete,
+    Reopen,
+    /// A new storage unit, or the one to change.
+    Unit(Option<String>),
+}
+
+/// Where something is put: a storage unit (or a new one, added here), the box and a position.
+struct PlaceInputs {
+    unit: Option<String>,
+    adding: Option<UnitInputs>,
+    box_name: Entity<InputState>,
+    position: Entity<InputState>,
+}
+
+struct UnitInputs {
+    id: Entity<InputState>,
+    name: Entity<InputState>,
+    temperature: Entity<InputState>,
+    note: Entity<InputState>,
 }
 
 struct VesselInputs {
@@ -56,6 +76,8 @@ struct StainTable {
     keys: [String; 3],
     /// The sheet's columns; one unnamed for a coverslip.
     regions: Vec<String>,
+    /// Those there is a section on: a slide need not have all.
+    on: Vec<bool>,
     name: Entity<InputState>,
     stain: Condition,
     /// stains[row][region][field]
@@ -85,12 +107,12 @@ enum What {
         count: Entity<InputState>,
         copies: Entity<InputState>,
         label: Entity<InputState>,
-        location: Entity<InputState>,
+        place: PlaceInputs,
         pooled: bool,
     },
     Withdraw(Uuid),
     Count(Entity<InputState>),
-    Store(Entity<InputState>),
+    Store(PlaceInputs),
     Discard,
     Note,
     Void(Uuid),
@@ -100,6 +122,12 @@ enum What {
         form: Entity<RecordForm>,
         condition: String,
     },
+    Complete {
+        growing: Vec<String>,
+        discard: bool,
+    },
+    Reopen,
+    Unit(UnitInputs),
 }
 
 pub struct Sheet {
@@ -113,8 +141,10 @@ pub struct Sheet {
     /// How many there are to take from, where they are counted.
     there: Option<u32>,
     counted: bool,
-    places: Vec<String>,
+    /// Boxes in use, by storage unit.
+    boxes: BTreeMap<String, BTreeSet<String>>,
     date: Entity<DatePickerState>,
+    time: Entity<InputState>,
     by: Entity<InputState>,
     note: Entity<InputState>,
     pub error: Option<String>,
@@ -125,6 +155,45 @@ fn number(state: &Entity<InputState>, name: &str, cx: &App) -> Result<Option<u32
     match v.is_empty() {
         true => Ok(None),
         false => v.parse().map(Some).map_err(|_| Error::Rule(format!("{name}: {v:?} is not a whole number"))),
+    }
+}
+
+impl UnitInputs {
+    fn new(unit: &StorageUnit, window: &mut Window, cx: &mut App) -> Self {
+        let temperature = if unit.id.is_empty() { String::new() } else { unit.temperature.to_string() };
+        Self {
+            id: text_input(&unit.id, "e.g. FRZ-2", window, cx),
+            name: text_input(&unit.name, "e.g. Tall freezer, room 214", window, cx),
+            temperature: text_input(&temperature, "e.g. -80", window, cx),
+            note: text_input(&unit.note, "", window, cx),
+        }
+    }
+    fn read(&self, cx: &App) -> Result<StorageUnit, Error> {
+        // (A minus sign copied from a document is often the typographic one.)
+        let typed = value(&self.temperature, cx).replace(['\u{2212}', '\u{2013}'], "-");
+        let typed = typed.trim_end_matches("°C").trim();
+        let temperature = typed.parse().map_err(|_| Error::Rule(format!("Temperature: {typed:?} is not a number of °C")))?;
+        Ok(StorageUnit { id: value(&self.id, cx), name: value(&self.name, cx), temperature, note: value(&self.note, cx) })
+    }
+    fn render(&self, cx: &App) -> Div {
+        div()
+            .flex()
+            .gap_3()
+            .child(labelled("ID *", Input::new(&self.id).id("unit-id"), cx).w(px(110.)))
+            .child(labelled("Name", Input::new(&self.name).id("unit-name"), cx).flex_1())
+            .child(labelled("Temperature (°C) *", Input::new(&self.temperature).id("unit-temperature"), cx).w(px(130.)))
+    }
+}
+
+impl PlaceInputs {
+    fn new(now: Option<&Place>, window: &mut Window, cx: &mut App) -> Self {
+        let now = now.cloned().unwrap_or_default();
+        Self {
+            unit: Some(now.unit).filter(|u| !u.is_empty()),
+            adding: None,
+            box_name: text_input(&now.box_name, "e.g. HSV 4", window, cx),
+            position: text_input(&now.position, "e.g. A1", window, cx),
+        }
     }
 }
 
@@ -164,6 +233,7 @@ impl StainTable {
         let regions = if regions.is_empty() { vec![String::new()] } else { regions };
         let mut table = Self {
             keys: [sections.key, region, stains.key],
+            on: vec![true; regions.len()],
             regions,
             name: text_input("", "e.g. Neural markers", window, cx),
             stain,
@@ -182,7 +252,7 @@ impl StainTable {
     fn record(&self, cx: &App) -> Record {
         let fields = self.stain.fields();
         let mut sections = vec![];
-        for (r, region) in self.regions.iter().enumerate() {
+        for (r, region) in self.regions.iter().enumerate().filter(|(r, _)| self.on[*r]) {
             let mut stains = vec![];
             for row in &self.stains {
                 let filled = fields.iter().zip(&row[r]).map(|(f, s)| (f.key.clone(), Value::String(value(s, cx)))).filter(|(_, v)| v != "");
@@ -208,9 +278,11 @@ impl StainTable {
         out
     }
     fn copy_first(&self, window: &mut Window, cx: &mut App) {
+        let on: Vec<usize> = (0..self.regions.len()).filter(|r| self.on[*r]).collect();
+        let Some((first, others)) = on.split_first() else { return };
         for row in &self.stains {
-            for region in &row[1..] {
-                for (from, to) in row[0].iter().zip(region) {
+            for region in others.iter().map(|r| &row[*r]) {
+                for (from, to) in row[*first].iter().zip(region) {
                     let v = from.read(cx).value();
                     to.update(cx, |s, cx| s.set_value(v, window, cx));
                 }
@@ -237,6 +309,10 @@ impl Shell {
             Ask::Note => ("Add a note", "Add the note"),
             Ask::Void(_) => ("Correct a mistake", "Take the entry back"),
             Ask::Stain(_) => ("Staining sheet", "Record the staining"),
+            Ask::Complete => ("Complete the study", "Complete it"),
+            Ask::Reopen => ("Reopen the study", "Reopen it"),
+            Ask::Unit(None) => ("Add a storage unit", "Add it"),
+            Ask::Unit(Some(_)) => ("Change a storage unit", "Save"),
         };
         let track = selected.map(|(t, _)| t.id).unwrap_or_default();
         let track_kind = selected.map(|(t, _)| t.kind.clone()).unwrap_or_default();
@@ -246,7 +322,8 @@ impl Shell {
         let next_passage = selected.and_then(|(_, n)| n.passage).map(|p| p + 1);
         let from = selected.map(|(_, n)| if n.class == Class::Vessel { "vessel".to_string() } else { n.kind.clone() }).unwrap_or_default();
         let about = match (&ask, selected) {
-            (Ask::Start, _) | (_, None) => String::new(),
+            (Ask::Start | Ask::Unit(_), _) | (_, None) => String::new(),
+            (Ask::Complete | Ask::Reopen, Some((t, _))) => t.name.clone(),
             (Ask::Stain(slides), _) => {
                 slides.iter().filter_map(|(t, n)| Some(self.store.track(*t)?.node(*n)?.code.clone())).collect::<Vec<_>>().join(", ")
             }
@@ -254,7 +331,7 @@ impl Shell {
                 .events
                 .iter()
                 .find(|e| e.id == *id)
-                .map(|e| format!("{}  {}", e.date, labtrack_core::report::says(t, e)))
+                .map(|e| format!("{}  {}", e.when(), labtrack_core::report::says(t, e)))
                 .unwrap_or_default(),
             (Ask::Withdraw(id), Some((_, n))) => {
                 n.exposures().iter().find(|x| x.event == *id).map(|x| x.detail.clone()).unwrap_or_default()
@@ -268,10 +345,16 @@ impl Shell {
                     .join("  ")
             }
         };
-        let mut places: Vec<String> =
-            self.store.tracks().iter().flat_map(|t| &t.nodes).map(|n| n.location.clone()).filter(|l| !l.is_empty()).collect();
-        places.sort();
-        places.dedup();
+        let mut boxes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for p in self.store.tracks().iter().flat_map(|t| &t.nodes).filter(|n| n.active()).filter_map(|n| n.place.as_ref()) {
+            if !p.box_name.is_empty() {
+                boxes.entry(p.unit.clone()).or_default().insert(p.box_name.clone());
+            }
+        }
+        let place_now = selected.and_then(|(_, n)| n.place.clone());
+        let growing: Vec<String> = selected
+            .map(|(t, _)| t.nodes.iter().filter(|n| n.class == Class::Vessel && n.active()).map(|n| n.code.clone()).collect())
+            .unwrap_or_default();
         let vessels_there = lib.vessels_for(&track_kind).first().map(|v| v.id.clone()).unwrap_or_default();
         let what = match ask {
             Ask::Start => {
@@ -302,7 +385,7 @@ impl Shell {
                     count: text_input("", "", window, cx),
                     copies: text_input("1", "", window, cx),
                     label: text_input("", "", window, cx),
-                    location: text_input("", "e.g. -80 °C, box 4", window, cx),
+                    place: PlaceInputs::new(None, window, cx),
                     pooled: false,
                     sample,
                     choices,
@@ -310,7 +393,13 @@ impl Shell {
             }
             Ask::Withdraw(id) => What::Withdraw(id),
             Ask::Count => What::Count(text_input("", "", window, cx)),
-            Ask::Store => What::Store(text_input("", "e.g. -80 °C, box 4", window, cx)),
+            Ask::Store => What::Store(PlaceInputs::new(place_now.as_ref(), window, cx)),
+            Ask::Complete => What::Complete { discard: false, growing },
+            Ask::Reopen => What::Reopen,
+            Ask::Unit(id) => {
+                let unit = id.and_then(|id| lib.unit(&id).cloned()).unwrap_or_default();
+                What::Unit(UnitInputs::new(&unit, window, cx))
+            }
             Ask::Discard => What::Discard,
             Ask::Note => What::Note,
             Ask::Void(id) => What::Void(id),
@@ -344,7 +433,8 @@ impl Shell {
             targets,
             there,
             counted,
-            places,
+            boxes,
+            time: text_input(&time_now(), "14:30", window, cx),
             date: date_input(Some(chrono::Local::now().date_naive()), window, cx),
             by: text_input(&by, "Initials", window, cx),
             note: text_input("", "", window, cx),
@@ -407,8 +497,21 @@ impl Sheet {
 
     /// Record it. Says what was done.
     fn submit(&mut self, shell: &mut Shell, cx: &mut Context<Self>) -> Result<String, Error> {
-        let Some(date) = date_value(&self.date, cx) else { return Err(Error::Rule("Date is missing".into())) };
-        let entry = Entry { date, by: value(&self.by, cx), note: value(&self.note, cx) };
+        if let What::Unit(unit) = &self.what {
+            let unit = unit.read(cx)?;
+            let said = format!("{} is in the library", unit.title());
+            shell.save_unit(unit)?;
+            return Ok(said);
+        }
+        let put = self.put(shell, cx)?;
+        let at = match self.what {
+            What::Void(_) => chrono::Local::now().fixed_offset(), // (a correction is made now)
+            _ => {
+                let Some(date) = date_value(&self.date, cx) else { return Err(Error::Rule("Date is missing".into())) };
+                moment(date, &value(&self.time, cx))?
+            }
+        };
+        let entry = Entry { at, by: value(&self.by, cx), note: value(&self.note, cx) };
         let (track, targets, lib) = (self.track, self.targets.clone(), self.lib.clone());
         let store = &mut shell.store;
         let codes = |store: &labtrack_core::store::Store, ids: &[Uuid]| {
@@ -441,7 +544,7 @@ impl Sheet {
                 make::apply(store, &lib, track, entry, condition, record, targets)?;
                 format!("{} applied to {}", lib.condition(condition).map_or("", |c| &c.name), self.about)
             }
-            What::Take { sample, form, count, copies, label, location, pooled, .. } => {
+            What::Take { sample, form, count, copies, label, pooled, .. } => {
                 let form = Take {
                     sample: sample.id.clone(),
                     from: targets,
@@ -450,7 +553,7 @@ impl Sheet {
                     pooled: *pooled,
                     label: value(label, cx),
                     fields: form.read(cx).record(cx),
-                    location: value(location, cx),
+                    place: put,
                 };
                 let made = make::take(store, &lib, track, entry, form)?;
                 format!("Made {}", codes(store, &made))
@@ -479,12 +582,22 @@ impl Sheet {
                 make::other(store, track, entry, Action::Counted { target: target.clone(), count })?;
                 format!("{}: {count}", self.about)
             }
-            What::Store(location) => {
-                let mut nodes: Vec<Uuid> = shell.node.into_iter().collect();
-                nodes.dedup();
-                make::other(store, track, entry, Action::Stored { nodes, location: value(location, cx) })?;
-                format!("{} is in {}", self.about, value(location, cx))
+            What::Store(_) => {
+                let Some(put) = put else { return Err(Error::Rule("Choose a storage unit".into())) };
+                make::put(store, &lib, track, entry, shell.node.into_iter().collect(), &put)?;
+                format!("{} is in {}", self.about, put.unit)
             }
+            What::Complete { discard, .. } => {
+                make::complete(store, track, entry, *discard)?;
+                shell.after_status(track);
+                format!("{} is completed", self.about)
+            }
+            What::Reopen => {
+                make::other(store, track, entry, Action::Reopened)?;
+                shell.after_status(track);
+                format!("{} is active again", self.about)
+            }
+            What::Unit(_) => String::new(),
             What::Discard => {
                 make::other(store, track, entry, Action::Discarded { targets })?;
                 shell.wells.clear();
@@ -515,6 +628,68 @@ impl Sheet {
                 format!("Stained {}", self.about)
             }
         })
+    }
+
+    /// Where it is put, if this dialog asks and a unit was chosen; a unit typed in here joins the library.
+    fn put(&mut self, shell: &mut Shell, cx: &App) -> Result<Option<Put>, Error> {
+        let place = match &mut self.what {
+            What::Store(place) => place,
+            What::Take { place, sample, .. } if sample.stored => place,
+            _ => return Ok(None),
+        };
+        if let Some(new) = &place.adding {
+            let unit = new.read(cx)?;
+            if shell.lib.unit(&unit.id).is_some() {
+                return Err(Error::Rule(format!("There is a storage unit {} already: choose it from the list", unit.id)));
+            }
+            place.unit = Some(unit.id.clone());
+            shell.save_unit(unit)?;
+            self.lib = shell.lib.clone();
+            place.adding = None;
+        }
+        let (box_name, position) = (value(&place.box_name, cx), value(&place.position, cx));
+        match &place.unit {
+            Some(unit) => Ok(Some(Put { unit: unit.clone(), box_name, position })),
+            None if box_name.is_empty() && position.is_empty() => Ok(None),
+            None => Err(Error::Rule("Choose the storage unit the box is in".into())),
+        }
+    }
+
+    fn place(&self, place: &PlaceInputs, needed: bool, cx: &mut Context<Self>) -> Div {
+        const NEW: &str = "\u{0}new"; // (no unit can have this ID)
+        let mark = if needed { " *" } else { "" };
+        let mut choices: Vec<(String, String)> = self.lib.storage.iter().map(|u| (u.id.clone(), u.title())).collect();
+        choices.push((NEW.into(), "Add a storage unit…".into()));
+        let now = match (&place.adding, &place.unit) {
+            (Some(_), _) => "New storage unit".to_string(),
+            (_, Some(id)) => self.lib.unit(id).map_or(id.clone(), |u| u.title()),
+            _ => "Choose".into(),
+        };
+        let me = cx.entity();
+        let unit = crate::form::menu("storage-unit", &now, choices, move |id, window, cx| {
+            me.update(cx, |this, cx| {
+                let new = (id == NEW).then(|| UnitInputs::new(&StorageUnit::default(), window, cx));
+                if let What::Store(p) | What::Take { place: p, .. } = &mut this.what {
+                    p.unit = new.is_none().then_some(id);
+                    p.adding = new;
+                }
+                cx.notify();
+            })
+        });
+        let boxes = place.unit.as_ref().and_then(|u| self.boxes.get(u)).into_iter().flatten().cloned().collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .child(labelled(format!("Storage unit{mark}"), unit, cx).flex_1())
+                    .child(labelled(format!("Box{mark}"), pick("box", &place.box_name, boxes, false), cx).w(px(170.)))
+                    .child(labelled("Position", Input::new(&place.position).id("position"), cx).w(px(100.))),
+            )
+            .children(place.adding.as_ref().map(|u| u.render(cx)))
     }
 
     fn vessels(&self, vessels: &[VesselInputs], counted: bool, passages: bool, track_kind: &str, cx: &mut Context<Self>) -> Div {
@@ -611,7 +786,18 @@ impl Sheet {
         let single = t.regions.len() == 1;
         let mut table = div().flex().flex_col().border_t_1().border_l_1().border_color(border);
         if !single {
-            let heads = t.regions.iter().map(|r| cell(None).text_center().font_semibold().child(region_letter(r)));
+            let heads = t.regions.iter().enumerate().map(|(i, r)| {
+                let tick = Checkbox::new(SharedString::from(format!("region-{i}"))).label(region_letter(r)).checked(t.on[i]).on_click(
+                    cx.listener(move |this, on: &bool, _, cx| {
+                        if let What::Stain { table: Some(t), .. } = &mut this.what {
+                            t.on[i] = *on;
+                        }
+                        cx.notify();
+                    }),
+                );
+                cell(None).flex().justify_center().font_semibold().child(tick)
+            });
+            let heads: Vec<Div> = heads.collect();
             table = table.child(div().flex().child(cell(Some(112.))).children(heads));
         }
         for (n, row) in t.stains.iter().enumerate() {
@@ -624,7 +810,10 @@ impl Sheet {
                 for (r, region) in row.iter().enumerate() {
                     let id = SharedString::from(format!("stain-{n}-{r}-{}", field.key));
                     let options = field.options.iter().map(|o| o.value.clone()).collect();
-                    line = line.child(cell(None).child(pick(id, &region[f], options, field.closed())));
+                    line = line.child(match t.on[r] {
+                        true => cell(None).child(pick(id, &region[f], options, field.closed())),
+                        false => cell(None).bg(cx.theme().muted),
+                    });
                 }
                 table = table.child(line);
             }
@@ -639,14 +828,18 @@ impl Sheet {
                 div()
                     .flex()
                     .gap_2()
-                    .child(Button::new("add-stain").small().outline().label("Add another stain to each").on_click(cx.listener(
-                        |this, _, window, cx| {
-                            if let What::Stain { table: Some(t), .. } = &mut this.what {
-                                t.add(window, cx);
-                            }
-                            cx.notify();
-                        },
-                    )))
+                    .child(
+                        Button::new("add-stain")
+                            .small()
+                            .outline()
+                            .label(if single { "Add another stain" } else { "Add another stain to each" })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let What::Stain { table: Some(t), .. } = &mut this.what {
+                                    t.add(window, cx);
+                                }
+                                cx.notify();
+                            })),
+                    )
                     .when(!single, |d| {
                         d.child(Button::new("copy-first").small().outline().label("Copy the first column to the others").on_click(
                             cx.listener(|this, _, window, cx| {
@@ -657,16 +850,13 @@ impl Sheet {
                         ))
                     }),
             )
-            .when(!single, |d| d.child(faint(cx).child("Leave a column empty if that part of the slide has no section.")))
+            .when(!single, |d| d.child(faint(cx).child("Untick a part of the slide that has no section.")))
     }
 }
 
-/// "Middle" is C (center) on the staining worksheet; LabelForge's name for it is kept in the data.
+/// L, M, R, as LabelForge prints them.
 pub fn region_letter(region: &str) -> String {
-    match region {
-        "Middle" => "C".into(),
-        r => r.chars().next().map(String::from).unwrap_or_default(),
-    }
+    region.chars().next().map(String::from).unwrap_or_default()
 }
 
 impl Render for Sheet {
@@ -736,9 +926,9 @@ impl Render for Sheet {
                     .gap_4()
                     .child(div().flex().flex_wrap().gap_2().children(buttons))
                     .child(form.clone())
-                    .when(ends, |d| d.child(faint(cx).child("Ends the one before it on this date.")))
+                    .when(ends, |d| d.child(faint(cx).child("Ends the one before it, at the time below.")))
             }
-            What::Take { sample, choices, form, count, copies, label, location, pooled } => {
+            What::Take { sample, choices, form, count, copies, label, place, pooled } => {
                 let buttons: Vec<Button> = choices
                     .iter()
                     .map(|s| {
@@ -788,15 +978,9 @@ impl Render for Sheet {
                             .when(sample.copies, |d| {
                                 d.child(labelled(format!("How many{each}"), Input::new(copies).id("copies"), cx).w(px(130.)))
                             })
-                            .child(labelled("Label (optional)", Input::new(label).id("sample-label"), cx).w(px(180.)).flex_grow(1.))
-                            .when(sample.stored, |d| {
-                                d.child(
-                                    labelled("Stored in", pick("location", location, self.places.clone(), false), cx)
-                                        .w(px(220.))
-                                        .flex_grow(1.),
-                                )
-                            }),
+                            .child(labelled("Label (optional)", Input::new(label).id("sample-label"), cx).w(px(180.)).flex_grow(1.)),
                     )
+                    .when(sample.stored, |d| d.child(self.place(place, sample.frozen, cx)))
                     .when(several && sample.pool, |d| {
                         d.child(Checkbox::new("pooled").label("Pool all the wells into one").checked(*pooled).on_click(cx.listener(
                             |this, on: &bool, _, cx| {
@@ -809,9 +993,34 @@ impl Render for Sheet {
                     })
                     .child(form.clone())
             }
-            What::Withdraw(_) => div().child("It ends on the date below; the days it was applied are kept."),
+            What::Withdraw(_) => div().child("It ends at the time below; how long it was applied is kept."),
             What::Count(count) => div().child(labelled("Number of organoids there now *", Input::new(count).id("counted"), cx).w(px(220.))),
-            What::Store(location) => div().child(labelled("Stored in *", pick("location", location, self.places.clone(), false), cx)),
+            What::Store(place) => self.place(place, true, cx),
+            What::Complete { growing, discard } => div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child("It moves to the completed studies. Its samples stay in the inventory and can still be moved or discarded; anything else needs it reopened.")
+                .when(!growing.is_empty(), |d| {
+                    d.child(
+                        Checkbox::new("discard-growing").label(format!("Discard what is still in culture: {}", growing.join(", "))).checked(*discard).on_click(
+                            cx.listener(|this, on: &bool, _, cx| {
+                                if let What::Complete { discard, .. } = &mut this.what {
+                                    *discard = *on;
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                }),
+            What::Reopen => div().child("It goes back to the active studies."),
+            What::Unit(unit) => div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(unit.render(cx))
+                .child(labelled("Note", Input::new(&unit.note).id("unit-note"), cx))
+                .child(faint(cx).child("What was stored before a change keeps the name and temperature the unit had then.")),
             What::Discard => div().child("It is marked as gone and stays in the history."),
             What::Note => div(),
             What::Void(_) => {
@@ -823,6 +1032,7 @@ impl Render for Sheet {
             },
         };
         let correcting = matches!(self.what, What::Void(_));
+        let unit = matches!(self.what, What::Unit(_));
         let note = match &self.what {
             What::Note => "Note *",
             What::Void(_) => "Why *",
@@ -837,17 +1047,22 @@ impl Render for Sheet {
                 d.child(div().px_3().py_2().rounded_md().bg(cx.theme().muted).text_sm().child(self.about.clone()))
             })
             .child(body)
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .when(!correcting, |d| d.child(labelled("Date *", DatePicker::new(&self.date).w_full(), cx).w(px(160.))))
-                    .child(labelled("Initials *", Input::new(&self.by).id("by"), cx).w(px(90.)))
-                    .child(labelled(note, Input::new(&self.note).id("note"), cx).flex_1()),
-            )
+            .when(!unit, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .when(!correcting, |d| {
+                            d.child(labelled("Date *", DatePicker::new(&self.date).w_full(), cx).w(px(150.)))
+                                .child(labelled("Time *", Input::new(&self.time).id("time"), cx).w(px(80.)))
+                        })
+                        .child(labelled("Initials *", Input::new(&self.by).id("by"), cx).w(px(90.)))
+                        .child(labelled(note, Input::new(&self.note).id("note"), cx).flex_1()),
+                )
+            })
             .when_some(self.error.clone(), |d, e| {
                 d.child(div().id("error").test_support().px_3().py_2().rounded_md().bg(rgb(0xFDECEA)).text_color(rgb(0x9B1C1C)).child(e))
             })

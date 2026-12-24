@@ -7,6 +7,7 @@ adds to them. Then: Settings > Reload the library.
                stained. LabelForge's condition files work here as they are.
   vessels/     dishes, flasks and plates (a plate: "form": "plate", "rows", "cols")
   samples/     what can be taken from a culture or another sample
+  storage/     the lab's freezers, fridges and tanks (Settings adds these files)
   tracks/      what a tracking graph is of (organoids, cell culture)
   recap.json   which metadata recap gets for a stained slide
 

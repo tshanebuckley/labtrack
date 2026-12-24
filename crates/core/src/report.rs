@@ -2,7 +2,7 @@
 //! metadata recap takes for its images.
 
 use crate::condition::{items, text};
-use crate::event::Class;
+use crate::event::{Class, Place, When};
 use crate::library::Library;
 use crate::state::{Exposure, Node, Track, in_short};
 use crate::{Record, Result};
@@ -22,13 +22,16 @@ pub struct Row {
     pub track_name: String,
     pub age: Option<i64>,
     pub collected: Option<NaiveDate>,
-    pub fixed: Option<NaiveDate>,
-    pub made: NaiveDate,
+    pub fixed: Option<When>,
+    pub made: When,
+    /// Its study is completed.
+    pub completed: bool,
     /// What it is of, then what it was exposed to.
     pub conditions: String,
     pub remaining: Option<u32>,
     pub location: String,
-    pub stained: Option<NaiveDate>,
+    pub place: Place,
+    pub stained: Option<When>,
     pub stains: String,
     pub from: String,
     pub active: bool,
@@ -48,18 +51,34 @@ pub fn row(t: &Track, n: &Node) -> Row {
         kind: n.kind.clone(),
         kind_name: n.kind_name.clone(),
         track_name: t.name.clone(),
-        age: t.age(collected.unwrap_or(n.created)),
+        age: t.age(collected.unwrap_or(n.created.date)),
         collected,
         fixed,
         made: n.created,
+        completed: t.completed.is_some(),
         conditions: conditions.into_iter().filter(|c| !c.is_empty()).collect::<Vec<_>>().join(", "),
         remaining: n.count(),
         location: n.location.clone(),
+        place: n.place.clone().unwrap_or_default(),
         stained: stains.iter().map(|s| s.from).max(),
         stains: stains.iter().map(|s| s.detail.as_str()).collect::<Vec<_>>().join("; "),
         from: n.from.iter().map(|s| t.code(&s.target)).collect::<Vec<_>>().join(", "),
         active: n.active(),
     }
+}
+
+/// Whether a study is about all of these words (in lower case): its name, what it is of, conditions and
+/// stains, codes, labels, places, notes and initials.
+pub fn is_about(t: &Track, words: &[&str]) -> bool {
+    let mut text = vec![t.name.clone(), t.started.to_string()];
+    text.extend(t.about.values().map(|a| a.text.clone()));
+    for n in &t.nodes {
+        text.extend([n.code.clone(), n.label.clone(), n.kind_name.clone(), n.detail.clone(), n.location.clone()]);
+        text.extend(n.exposures().iter().flat_map(|x| [x.text.clone(), x.detail.clone()]));
+    }
+    text.extend(t.events.iter().flat_map(|e| [e.note.clone(), e.by.clone()]));
+    let text = text.join("\n").to_lowercase();
+    words.iter().all(|w| text.contains(w))
 }
 
 /// Every sample of these graphs, the latest first.
@@ -80,17 +99,25 @@ pub fn csv(rows: &[Row]) -> Result<String> {
         "organoid_age_days",
         "collection_date",
         "date_fixed",
+        "time_fixed",
         "date_made",
+        "time_made",
         "conditions",
         "remaining",
         "stored_in",
+        "storage_unit",
+        "storage_temperature_c",
+        "box",
+        "position",
         "stained_on",
         "stains",
         "from",
         "in_use",
+        "study_completed",
         "id",
     ])?;
     let day = |d: Option<NaiveDate>| d.map(|d| d.to_string()).unwrap_or_default();
+    let time = |w: Option<When>| w.and_then(|w| w.time()).unwrap_or_default();
     for r in rows {
         out.write_record([
             r.code.clone(),
@@ -99,15 +126,22 @@ pub fn csv(rows: &[Row]) -> Result<String> {
             r.track_name.clone(),
             r.age.map(|a| a.to_string()).unwrap_or_default(),
             day(r.collected),
-            day(r.fixed),
-            r.made.to_string(),
+            day(r.fixed.map(|f| f.date)),
+            time(r.fixed),
+            r.made.date.to_string(),
+            time(Some(r.made)),
             r.conditions.clone(),
             r.remaining.map(|a| a.to_string()).unwrap_or_default(),
             r.location.clone(),
-            day(r.stained),
+            r.place.unit.clone(),
+            r.place.temperature.map(|t| t.to_string()).unwrap_or_default(),
+            r.place.box_name.clone(),
+            r.place.position.clone(),
+            day(r.stained.map(|s| s.date)),
             r.stains.clone(),
             r.from.clone(),
             if r.active { "yes" } else { "no" }.into(),
+            if r.completed { "yes" } else { "no" }.into(),
             r.node.to_string(),
         ])?;
     }
@@ -126,12 +160,20 @@ pub fn recap_fields(t: &Track, n: &Node, lib: &Library) -> Vec<(String, Value)> 
         let value = match (id, key) {
             ("slide", "") => json!(n.code),
             ("age_days", "") => json!(t.collected(n.id).and_then(|d| t.age(d))),
-            ("fixed_on", "") => json!(fixed),
-            ("stained_on", "") => json!(n.stains().iter().map(|s| s.from).max()),
+            ("fixed_on", "") => json!(fixed.map(|f| f.date)),
+            ("stained_on", "") => json!(n.stains().iter().map(|s| s.from.date).max()),
             ("stains", "") => json!(n.stains().iter().map(|s| s.detail.as_str()).collect::<Vec<_>>().join("; ")),
+            _ if f.hours => match (of.as_slice(), fixed) {
+                ([one], Some(fixed)) => match fixed.hours_since(one.from) {
+                    Some(h) if h.fract() == 0. => json!(h as i64),
+                    Some(h) => json!((h * 10.).round() / 10.),
+                    None => Value::Null,
+                },
+                _ => Value::Null,
+            },
             // More than one infection: no single day to count from.
             _ if f.dpi => match (of.as_slice(), fixed) {
-                ([one], Some(fixed)) => json!((fixed - one.from).num_days()),
+                ([one], Some(fixed)) => json!((fixed.date - one.from.date).num_days()),
                 _ => Value::Null,
             },
             _ => {
@@ -155,7 +197,7 @@ pub fn recap_fields(t: &Track, n: &Node, lib: &Library) -> Vec<(String, Value)> 
                 }
             }
         };
-        if !value.is_null() && value != "" {
+        if !value.is_null() && value != "" && !out.iter().any(|(k, _)| *k == f.field) {
             out.push((f.field.clone(), value));
         }
     }
@@ -227,7 +269,9 @@ pub fn says(t: &Track, e: &crate::event::Event) -> String {
             format!("Withdrawn: {} from {}", what.unwrap_or_default(), places(targets))
         }
         Action::Counted { target, count } => format!("Counted {count} in {}", places(std::slice::from_ref(target))),
-        Action::Stored { nodes, location } => {
+        Action::Completed => "Study completed".into(),
+        Action::Reopened => "Study reopened".into(),
+        Action::Stored { nodes, location, .. } => {
             format!("Stored {} in {location}", places(&nodes.iter().map(|n| Target::node(*n)).collect::<Vec<_>>()))
         }
         Action::Discarded { targets } => format!("Discarded {}", places(targets)),

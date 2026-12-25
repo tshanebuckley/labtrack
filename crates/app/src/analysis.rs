@@ -61,6 +61,8 @@ pub struct Work {
     pub settings_open: bool,
     /// A chart the analysis draws in powers of ten, drawn straight instead.
     pub linear: bool,
+    /// Draw every graph into one lettered figure, under one caption, rather than one file each.
+    pub together: bool,
     /// How wide a figure is made, in millimetres; none to suit what is in it.
     pub width_mm: Option<f64>,
     /// Where the last figure was saved.
@@ -105,6 +107,7 @@ impl Work {
             panels: BTreeMap::new(),
             settings_open: false,
             linear: false,
+            together: false,
             width_mm: None,
             saved: None,
             labels: BTreeMap::new(),
@@ -1200,6 +1203,7 @@ impl Shell {
         let into = self.work.panels.clone();
         let width = self.work.width_mm;
         let mut figures: Vec<(String, labtrack_core::figure::Drawn)> = vec![];
+        let mut kept: Vec<chart::Shown> = vec![];
         for c in out.charts.iter().filter(|c| c.curve.is_none()) {
             let mut panels: Vec<(String, Vec<labtrack_core::plugin::Bar>)> = vec![];
             for p in &shown {
@@ -1217,6 +1221,15 @@ impl Shell {
                 panels.push((name, bars));
             }
             if !panels.is_empty() {
+                kept.push((c, panels));
+            }
+        }
+        // One lettered figure holding them all, or one file each.
+        if self.work.together && kept.len() > 1 {
+            let wide = width.unwrap_or(180.0).max(120.0);
+            figures.push(("together".into(), chart::together(&kept, self.work.linear, wide)));
+        } else {
+            for (c, panels) in kept {
                 figures.push((c.id.clone(), chart::drawn(c, panels, c.log && !self.work.linear, width)));
             }
         }
@@ -1280,6 +1293,18 @@ impl Shell {
                                     .tooltip("How a fold change is drawn")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.work.linear = !this.work.linear;
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(out.charts.iter().filter(|c| c.curve.is_none()).count() > 1, |d| {
+                            d.child(
+                                Button::new("panels-together")
+                                    .xsmall()
+                                    .label(if self.work.together { "One figure" } else { "A figure each" })
+                                    .tooltip("Draw every graph into one lettered figure, under one caption")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.work.together = !this.work.together;
                                         cx.notify();
                                     })),
                             )

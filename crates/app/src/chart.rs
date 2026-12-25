@@ -152,3 +152,30 @@ pub fn curve(chart: &Chart, mark: Option<f64>, cx: &App) -> Div {
             tidy(y1)
         ))))
 }
+
+/// A graph and the panels of it that are shown, ready to be drawn.
+pub type Shown<'a> = (&'a Chart, Vec<(String, Vec<Bar>)>);
+
+/// Every graph in one lettered figure, under one caption: fold change beside the ΔΔCt it came from.
+///
+/// Each keeps its own value axis, because they do not share one — a fold change counts in powers of ten
+/// from 1, a ΔΔCt linearly from 0. What they do share, a heading and the note about the error bars, is
+/// said once by [`figure::compose`]. The caption names what each letter is, from the graphs themselves.
+pub fn together(charts: &[Shown], linear: bool, width_mm: f64) -> Drawn {
+    const LETTERS: [char; 8] = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+    let held: Vec<(Vec<Panel>, Look, char, String)> = charts
+        .iter()
+        .take(LETTERS.len())
+        .enumerate()
+        .map(|(i, (chart, panels))| {
+            let panels: Vec<Panel> = panels.iter().map(|(name, bars)| Panel { name: name.clone(), bars: bars.iter().collect() }).collect();
+            let look = Look { log: chart.log && !linear, ..Look::of(chart) };
+            let says = if chart.value_name.is_empty() { chart.name.clone() } else { chart.value_name.clone() };
+            (panels, look, LETTERS[i], says)
+        })
+        .collect();
+    let caption =
+        held.iter().map(|(_, _, letter, says)| format!("{letter}, {}.", says.trim_end_matches('.'))).collect::<Vec<_>>().join(" ");
+    let mut parts: Vec<figure::Part> = held.into_iter().map(|(panels, look, letter, _)| figure::Part { letter, panels, look }).collect();
+    figure::compose(&mut parts, &caption, width_mm, Look::default().font_pt)
+}

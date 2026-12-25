@@ -99,6 +99,10 @@ impl Look {
 /// A millimetre, in the user units the SVG is laid out in (96 to the inch).
 const MM: f64 = 96.0 / 25.4;
 
+/// No part of a composed figure is drawn narrower than this, in millimetres: a journal's narrow column.
+/// Past it the parts wrap to another row rather than being squeezed until nothing can be read.
+const NARROWEST_PART: f64 = 55.0;
+
 /// How wide a bar may be, in millimetres.
 const WIDEST_BAR: f64 = 7.0;
 
@@ -229,6 +233,24 @@ pub fn svg(panels: &[Panel], look: &Look) -> String {
 
 /// The figure and its size.
 pub fn draw(panels: &[Panel], look: &Look) -> Drawn {
+    let (body, width, height) = body(panels, look);
+    Drawn { svg: wrap(&body, width, height, look.width_mm, look.font_pt * 96.0 / 72.0), width_mm: look.width_mm, height_mm: height / MM }
+}
+
+/// An SVG around a body already drawn in user units (there are [`MM`] of them to the millimetre).
+fn wrap(body: &str, width: f64, height: f64, width_mm: f64, font: f64) -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width_mm:.2}mm" height="{:.2}mm" viewBox="0 0 {width:.2} {height:.2}" font-family="Helvetica, Arial, sans-serif" font-size="{font:.2}">
+<rect width="100%" height="100%" fill="{WHITE}"/>
+{body}</svg>
+"##,
+        height / MM
+    )
+}
+
+/// What goes inside the figure's SVG, and how big it is in user units. Several of these are put in one
+/// figure by [`compose`]: every figure is drawn at the same scale, so placing one is only a translation.
+fn body(panels: &[Panel], look: &Look) -> (String, f64, f64) {
     let font = look.font_pt * 96.0 / 72.0;
     let small = font * 0.9;
     let (lo, hi) = span(panels, look);
@@ -299,17 +321,6 @@ pub fn draw(panels: &[Panel], look: &Look) -> Drawn {
     let each = (width - left - right - gap * (panels.len() - 1) as f64) / panels.len() as f64;
 
     let mut s = String::new();
-    let _ = write!(
-        s,
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{:.2}mm" height="{:.2}mm" viewBox="0 0 {:.2} {:.2}" font-family="Helvetica, Arial, sans-serif" font-size="{:.2}">
-<rect width="100%" height="100%" fill="{WHITE}"/>
-"##,
-        look.width_mm,
-        height / MM,
-        width,
-        height,
-        font
-    );
     if !look.title.is_empty() {
         // Above the panels' own headings.
         let _ = write!(
@@ -512,8 +523,143 @@ pub fn draw(panels: &[Panel], look: &Look) -> Drawn {
         );
         s.push('\n');
     }
-    s.push_str("</svg>\n");
-    Drawn { svg: s, width_mm: look.width_mm, height_mm: height / MM }
+    (s, width, height)
+}
+
+/// One lettered part of a figure made of several: what it draws, and how it is drawn.
+pub struct Part<'a> {
+    /// A, B, C... Drawn bold above the part, as a journal letters them.
+    pub letter: char,
+    pub panels: Vec<Panel<'a>>,
+    pub look: Look,
+}
+
+/// Several graphs in one figure, lettered, with one caption under them all.
+///
+/// Fold change and the ΔΔCt it came from belong in one figure, but they cannot be panels of one graph:
+/// panels of a graph share a value axis, and these two share nothing — one counts in powers of ten from
+/// 1, the other linearly from 0. So each is drawn as its own graph and they are placed here. Every graph
+/// is drawn at the same scale, so placing one is a translation and nothing is resampled or redrawn.
+///
+/// Parts go side by side while they stay at least [`NARROWEST_PART`] wide, then wrap to a new row. Each
+/// keeps its own `look` except for the width, which is divided among the parts of its row; a part's
+/// `title` becomes its heading, and the figure's own words go in `caption`.
+pub fn compose(parts: &mut [Part], caption: &str, width_mm: f64, font_pt: f64) -> Drawn {
+    let font = font_pt * 96.0 / 72.0;
+    let width = width_mm * MM;
+    let gap = font * 1.8;
+    let letter_height = font * 1.5;
+
+    // What every part says identically is said once for the figure instead. A heading repeated over each
+    // part, and a footnote repeated under each, are the two ways a composed figure looks amateurish.
+    let all_alike = |f: fn(&Look) -> &String| {
+        let first = f(&parts[0].look).clone();
+        (!first.is_empty() && parts.iter().all(|p| *f(&p.look) == first)).then_some(first)
+    };
+    let heading = all_alike(|l| &l.title);
+
+    // Every part's note goes into the caption, with the letters it is for: said once where the parts
+    // agree, and letter by letter where they do not. Under each part they would be said two or three
+    // times over, which is the look of a figure pasted together rather than laid out.
+    let mut notes: Vec<(String, Vec<char>)> = vec![];
+    for part in parts.iter_mut() {
+        if heading.is_some() {
+            part.look.title.clear();
+        }
+        let note = std::mem::take(&mut part.look.error_name);
+        if note.is_empty() {
+            continue;
+        }
+        match notes.iter_mut().find(|(n, _)| *n == note) {
+            Some((_, letters)) => letters.push(part.letter),
+            None => notes.push((note, vec![part.letter])),
+        }
+    }
+    let one_note = notes.len() == 1;
+    let said: String = {
+        let mut out = caption.trim_end().trim_end_matches('.').to_string();
+        for (note, letters) in &notes {
+            let note = note.trim_end_matches('.');
+            if out.contains(note) {
+                continue;
+            }
+            if !out.is_empty() {
+                out.push_str(". ");
+            }
+            // Where every part says the same thing, no letters are needed to say it.
+            if one_note {
+                out.push_str(note);
+            } else {
+                let _ = write!(out, "{}, ", letters.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", "));
+                // It was a sentence of its own under a part; here it carries on from the letters. Only an
+                // ordinary word is lowered: SD, Ct and the like are spelled the way they are spelled.
+                let mut it = note.chars();
+                match (it.next(), note.chars().nth(1)) {
+                    (Some(first), Some(second)) if second.is_lowercase() => {
+                        out.extend(first.to_lowercase().chain(it));
+                    }
+                    _ => out.push_str(note),
+                }
+            }
+        }
+        if out.is_empty() { out } else { out + "." }
+    };
+
+    let per_row = parts.len().min(((width_mm / NARROWEST_PART).floor() as usize).max(1));
+    let each_mm = (width_mm - (gap / MM) * (per_row - 1) as f64) / per_row as f64;
+
+    let mut s = String::new();
+    let mut y = 0.0_f64;
+    if let Some(heading) = &heading {
+        let _ = writeln!(
+            s,
+            "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{:.2}\" font-weight=\"bold\" text-anchor=\"middle\" fill=\"{BLACK}\">{}</text>",
+            width / 2.0,
+            font * 1.1,
+            font * 1.1,
+            esc(heading)
+        );
+        y += font * 2.0;
+    }
+    for start in (0..parts.len()).step_by(per_row) {
+        let end = (start + per_row).min(parts.len());
+        let mut tall = 0.0_f64;
+        for (n, part) in parts[start..end].iter_mut().enumerate() {
+            part.look.width_mm = each_mm;
+            let (inner, _, height) = body(&part.panels, &part.look);
+            let x = (each_mm * MM + gap) * n as f64;
+            let _ = writeln!(
+                s,
+                "<text x=\"{x:.2}\" y=\"{:.2}\" font-size=\"{:.2}\" font-weight=\"bold\" fill=\"{BLACK}\">{}</text>",
+                y + font,
+                font * 1.15,
+                part.letter
+            );
+            let _ = writeln!(s, "<g transform=\"translate({x:.2},{:.2})\">\n{inner}</g>", y + letter_height);
+            tall = tall.max(height);
+        }
+        y += letter_height + tall + gap;
+    }
+
+    let lines = if said.is_empty() { vec![] } else { lines_of(&said, ((width / (font * 0.52)) as usize).max(20)) };
+    // `y` already carries a gap past the last row, and the caption keeps it: a part's height is worked
+    // out from what its labels should take, and an angled label that runs long would otherwise reach
+    // into the first line of the caption.
+    let top = y;
+    for (l, line) in lines.iter().enumerate() {
+        let _ = writeln!(
+            s,
+            "<text x=\"0\" y=\"{:.2}\" font-size=\"{:.2}\" fill=\"{FAINT}\">{}</text>",
+            top + font * 0.6 + font * 1.25 * (l + 1) as f64,
+            font * 0.95,
+            esc(line)
+        );
+    }
+    // Room for the last line's descenders: a caption cut off at the baseline is the sort of thing that
+    // is only noticed once it is in a manuscript.
+    let foot = if lines.is_empty() { 0.0 } else { font * 0.6 + font * 1.25 * lines.len() as f64 + font * 0.4 };
+    let height = top + foot;
+    Drawn { svg: wrap(&s, width, height, width_mm, font), width_mm, height_mm: height / MM }
 }
 
 /// The figure as pixels, for a TIFF or a PNG: the same SVG, drawn at the dots per inch a journal asks for.

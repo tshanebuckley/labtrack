@@ -69,6 +69,14 @@ Each condition's chip is a box: type another name into it and the figure says th
 everything the analysis does, so a renamed axis is a label and not a correction; ↺ puts it back. The names are
 recorded with the analysis, so the figure comes back the same.
 
+*One figure* draws every graph of the run into a single lettered one instead of a file each — fold change as A,
+the ΔΔCt it came from as B, ΔCt as C. They cannot be panels of one graph, because panels share a value axis and
+these share nothing: a fold change counts in powers of ten from 1, a ΔΔCt linearly from 0 and below. So each is
+drawn as its own graph and the figure places them. What they say alike is said once — a heading over each becomes
+the figure's, and the notes under them go into the caption with the letters they are for, *A, mean ± SD of three
+biological replicates. B, C, SD across the biological replicates.* Parts sit side by side while each stays at
+least 55 mm wide, and wrap to another row after that.
+
 What is on the screen is the figure: the chart is an SVG, and *SVG*, *TIFF* and *PNG* under it write that very
 drawing to `figures/` beside the data. Send a journal the SVG, which stays sharp and can be opened in Illustrator;
 the TIFF is drawn at 300 dpi and carries that in the file. The figure is sized to what is in it, or held to 85,

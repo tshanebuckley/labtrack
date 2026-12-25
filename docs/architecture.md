@@ -112,6 +112,11 @@ the first stays, and a wrong one is corrected like any other.
 link to its own graph and gathers the conditions it was under, so the analysis never asks a person to retype a condition. The
 groups are the conditions that *differ* between the run's samples, unless they are named in the settings.
 
+**Several graphs in one figure.** `figure::compose` places finished graphs, lettered, under one caption. Each is
+drawn by `figure::body` into user units at a fixed scale (`MM` of them to the millimetre), so placing one is a
+translation and nothing is redrawn or resampled; `figure::draw` is the same body with an SVG around it. A heading
+every part shares is hoisted, and each part's `error_name` goes into the caption against the letters it is for.
+
 **One drawing, for the screen and for the paper.** `figure::draw` turns a chart into SVG, and the Analyses screen
 shows that SVG rather than a picture of its own, so nothing can look right on screen and come out wrong in a
 figure. Saving as TIFF or PNG rasterises the same bytes with `resvg` at the dots per inch asked for, and the TIFF

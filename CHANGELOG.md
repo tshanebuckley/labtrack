@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.12.0
+
+- **Several graphs in one figure.** *One figure* on the Analyses screen draws every graph of a run into a single
+  lettered figure — fold change as A, the ΔΔCt it came from as B, ΔCt as C — saved as one SVG, TIFF or PNG.
+- They cannot be panels of one graph, because panels share a value axis and these share nothing: a fold change
+  counts in powers of ten from 1, a ΔΔCt linearly from 0 and below. Each is drawn as its own graph and the figure
+  places them, at the same scale, so nothing is redrawn or resampled.
+- What the parts say alike is said once: a heading repeated over each becomes the figure's, and the notes under
+  them go into the caption with the letters they are for — *A, mean ± SD of three biological replicates. B, C, SD
+  across the biological replicates.* — which is how a journal writes it and how a figure stops looking pasted
+  together.
+- Parts sit side by side while each stays at least 55 mm wide, and wrap to another row after that.
+
 ## 0.11.0
 
 - **labtrack names no program it hands things to.** `recap.json` and the mapping behind it are gone: labtrack no

@@ -173,9 +173,12 @@ fn two_graphs_make_one_lettered_figure() {
     // It rasterises, so it can be a TIFF for a journal that will take nothing else.
     let (_, w, h) = figure::raster(&drawn.svg, 300.0).expect("rasterised");
     assert!(w > 2000 && h > 400, "{w}x{h}");
+    // Left where this computer puts temporary files, for anyone who wants to look at it. A figure is
+    // judged by eye in the end, and an assertion cannot say whether it reads well.
     let png = figure::bytes_for("figure.png", &drawn.svg, 300.0).expect("a PNG");
-    std::fs::write("/tmp/figure-two-part.png", &png).unwrap();
-    std::fs::write("/tmp/figure-two-part.svg", &drawn.svg).unwrap();
+    let out = std::env::temp_dir();
+    std::fs::write(out.join("figure-two-part.png"), &png).unwrap();
+    std::fs::write(out.join("figure-two-part.svg"), &drawn.svg).unwrap();
 }
 
 /// Where the parts say different things under them, each note goes into the caption with the letters it

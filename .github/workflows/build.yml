@@ -44,6 +44,10 @@ jobs:
       - name: A PostgreSQL for the server's tests
         if: runner.os == 'Linux'
         run: |
+          # The tests sign in as a role per person, because that is where the server gets the name
+          # of whoever holds a lease. Ubuntu's default is peer authentication, which only lets the
+          # runner be the role named after it, so this throwaway database trusts local connections.
+          sudo sed -i 's/^local\(\s\+\)all\(\s\+\)all\(\s\+\)peer/local\1all\2all\3trust/' /etc/postgresql/*/main/pg_hba.conf
           sudo systemctl start postgresql.service
           sudo -u postgres psql -c "CREATE USER runner SUPERUSER LOGIN"
           sudo -u postgres createdb -O runner labtrack_test

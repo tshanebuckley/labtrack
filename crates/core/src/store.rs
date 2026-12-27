@@ -7,6 +7,7 @@
 
 use crate::event::{Action, Draft, Event};
 use crate::library::{Library, TrackKind};
+use crate::upstream::{Sent, Upstream};
 use crate::{Result, error::refuse, state::Track, tables};
 use chrono::{Local, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -46,6 +47,19 @@ const MIGRATIONS: &[&str] = &[
     -- 4 (labtrack 0.5): merged graphs, where a correction can be taken back; and which entries GitHub has.
     CREATE TABLE there (repo TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY (repo, event)) WITHOUT ROWID;
 ",
+    "
+    -- 5 (labtrack 0.13): what has been written down here but not yet taken by the lab's server.
+    -- An entry is put here before it is sent and taken out once the server has it, so a connection
+    -- that dies in the middle of a save loses nothing: the entry is on the disk either way, and
+    -- what is left over is exactly what still has to go.
+    CREATE TABLE waiting (
+        event TEXT PRIMARY KEY,       -- the entry's id
+        track TEXT NOT NULL,          -- its graph, so they can go in the order they were made
+        body  TEXT NOT NULL,          -- the whole entry, exactly as the server will be given it
+        made  TEXT NOT NULL           -- when it was written down here
+    ) WITHOUT ROWID;
+    CREATE INDEX waiting_track ON waiting (track);
+",
 ];
 
 pub struct Store {
@@ -55,6 +69,8 @@ pub struct Store {
     pub origin: Uuid,
     tracks: Vec<Track>,
     templates: Vec<TrackKind>,
+    /// The lab's server, when there is one. Without it labtrack is what it always was.
+    upstream: Option<Box<dyn Upstream>>,
 }
 
 /// Tracking graphs as a file: whole histories, to bring into another labtrack or a server.
@@ -115,7 +131,7 @@ impl Store {
                 templates.push(serde_json::from_str(&body?)?);
             }
         }
-        let store = Store { db, path: path.into(), origin, tracks, templates };
+        let store = Store { db, path: path.into(), origin, tracks, templates, upstream: None };
         tables::bring_up_to_date(&store.db, &store.tracks, &store.templates)?;
         Ok(store)
     }
@@ -261,6 +277,13 @@ impl Store {
 
     /// Add events to one graph: all or none.
     pub(crate) fn add(&mut self, track: Uuid, new: Vec<Event>) -> Result<()> {
+        self.write(track, new, true)
+    }
+
+    /// `tell_server` is false only when the server is already known to have these: finishing a save
+    /// it took but never got to acknowledge. Sending them again would do no harm, since an entry
+    /// carries its own id, but it would be work done twice for nothing.
+    fn write(&mut self, track: Uuid, new: Vec<Event>, tell_server: bool) -> Result<()> {
         let mut events = self.track(track).map(|t| t.events.clone()).unwrap_or_default();
         events.extend(new.iter().cloned());
         let replayed = Track::replay(&events)?;
@@ -273,14 +296,92 @@ impl Store {
         {
             refuse!("{problem}");
         }
+        // Written down as waiting before it is sent, so that a save cut in half by a closing lid
+        // leaves the entry on the disk and the work still to do plain to see.
+        // A graph being started here is checked out here: there was nothing to check out before.
+        let starting = new.iter().any(|e| matches!(e.action, Action::TrackStarted { .. }));
+        if let Some(up) = self.upstream.as_mut().filter(|_| tell_server && starting)
+            && let Sent::Refused(why) = up.claim(track)
+        {
+            refuse!("{why}");
+        }
+        if tell_server && self.upstream.is_some() {
+            let tx = self.db.transaction()?;
+            for e in &new {
+                wait(&tx, e)?;
+            }
+            tx.commit()?;
+        }
+        let sent = match (&mut self.upstream, tell_server) {
+            (Some(up), true) => up.append(&new),
+            _ => Sent::Taken,
+        };
+        if let Sent::Refused(why) = sent {
+            // The server understood and said no. Then this is not written down here either: a
+            // record of something the person was not allowed to do is worse than no record.
+            let tx = self.db.transaction()?;
+            for e in &new {
+                tx.execute("DELETE FROM waiting WHERE event = ?1", [e.id.to_string()])?;
+            }
+            tx.commit()?;
+            refuse!("{why}");
+        }
         let tx = self.db.transaction()?;
         for e in &new {
             insert(&tx, e)?;
+            if sent == Sent::Taken {
+                tx.execute("DELETE FROM waiting WHERE event = ?1", [e.id.to_string()])?;
+            }
         }
         tables::write(&tx, &replayed, &self.templates)?;
         tx.commit()?;
         self.keep(replayed);
         Ok(())
+    }
+
+    /// Entries written here that the server has not taken yet, oldest first.
+    pub fn waiting(&self) -> Result<Vec<Event>> {
+        let mut q = self.db.prepare("SELECT body FROM waiting ORDER BY made, event")?;
+        let rows = q.query_map([], |r| r.get::<_, String>(0))?;
+        rows.map(|b| Ok(serde_json::from_str(&b?)?)).collect()
+    }
+
+    /// Hand the server everything still waiting.
+    ///
+    /// This is what finishes a save that the network interrupted, and what a laptop does when it
+    /// comes back from the tissue culture room. An entry the server already has is taken again
+    /// without complaint, so a save that got through and was never acknowledged settles itself.
+    pub fn push(&mut self) -> Result<usize> {
+        let waiting = self.waiting()?;
+        if waiting.is_empty() || self.upstream.is_none() {
+            return Ok(0);
+        }
+        let mut done = 0;
+        for event in waiting {
+            let sent = match &mut self.upstream {
+                Some(up) => up.append(std::slice::from_ref(&event)),
+                None => break,
+            };
+            match sent {
+                Sent::Taken => {
+                    // It may never have been written down here, if the lid shut between the two.
+                    if self.track(event.track).is_none_or(|t| !t.events.iter().any(|e| e.id == event.id)) {
+                        self.write(event.track, vec![event.clone()], false)?;
+                    }
+                    self.db.execute("DELETE FROM waiting WHERE event = ?1", [event.id.to_string()])?;
+                    done += 1;
+                }
+                // No use trying the rest: they are all going to the same place.
+                Sent::OutOfReach(_) => break,
+                Sent::Refused(why) => refuse!("{why}"),
+            }
+        }
+        Ok(done)
+    }
+
+    /// Give the store a server to write to, or take it away.
+    pub fn serves(&mut self, upstream: Option<Box<dyn Upstream>>) {
+        self.upstream = upstream;
     }
 
     fn keep(&mut self, track: Track) {
@@ -342,6 +443,16 @@ impl Store {
 
 fn sort(tracks: &mut [Track]) {
     tracks.sort_by_key(|t| std::cmp::Reverse((t.started, t.id)));
+}
+
+/// Write an entry down as still owed to the server. Twice is no error: a save tried again is the
+/// ordinary case, not a mistake.
+fn wait(db: &Connection, e: &Event) -> Result<()> {
+    db.execute(
+        "INSERT OR IGNORE INTO waiting (event, track, body, made) VALUES (?1, ?2, ?3, ?4)",
+        params![e.id.to_string(), e.track.to_string(), serde_json::to_string(e)?, Utc::now().to_rfc3339()],
+    )?;
+    Ok(())
 }
 
 fn insert(db: &Connection, e: &Event) -> Result<()> {
@@ -406,5 +517,136 @@ mod tests {
         let old: i64 = Connection::open(copy).unwrap().query_row("SELECT x FROM a", [], |r| r.get(0)).unwrap();
         assert_eq!(old, 7);
         assert!(migrate(&mut db, &path, &v1).unwrap_err().to_string().contains("newer labtrack"));
+    }
+}
+
+#[cfg(test)]
+mod handing_over {
+    use super::*;
+    use crate::event::moment;
+    use crate::library::Library;
+    use crate::make::{self, Entry, NewVessel, Start};
+    use std::sync::{Arc, Mutex};
+
+    /// A server that takes, is away, or says no, as the test asks, and remembers what reached it.
+    #[derive(Clone)]
+    struct Stand {
+        how: Arc<Mutex<Sent>>,
+        got: Arc<Mutex<Vec<Uuid>>>,
+    }
+    impl Stand {
+        fn new() -> Self {
+            Self { how: Arc::new(Mutex::new(Sent::Taken)), got: Arc::new(Mutex::new(vec![])) }
+        }
+        fn set(&self, how: Sent) {
+            *self.how.lock().unwrap() = how;
+        }
+        fn got(&self) -> Vec<Uuid> {
+            self.got.lock().unwrap().clone()
+        }
+    }
+    impl Upstream for Stand {
+        fn claim(&mut self, _track: Uuid) -> Sent {
+            self.how.lock().unwrap().clone()
+        }
+        fn append(&mut self, events: &[Event]) -> Sent {
+            let how = self.how.lock().unwrap().clone();
+            if how == Sent::Taken {
+                let mut got = self.got.lock().unwrap();
+                for id in events.iter().map(|e| e.id) {
+                    if !got.contains(&id) {
+                        got.push(id);
+                    }
+                }
+            }
+            how
+        }
+    }
+
+    fn lab() -> (tempfile::TempDir, Store, Library, Stand) {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&tmp.path().join("t.db")).unwrap();
+        let stand = Stand::new();
+        store.serves(Some(Box::new(stand.clone())));
+        (tmp, store, Library::built_in(), stand)
+    }
+    fn entry() -> Entry {
+        Entry { at: moment(chrono::Local::now().date_naive(), "09:00").unwrap(), by: "SB".into(), ..Default::default() }
+    }
+    fn a_graph(s: &mut Store, lib: &Library) -> Uuid {
+        let about = [("cell_line".to_string(), serde_json::json!({"value": "H9"}).as_object().unwrap().clone())].into();
+        let flask = NewVessel { vessel: "flask_t75".into(), count: Some(1), ..Default::default() };
+        make::start(s, lib, entry(), Start { kind: "culture".into(), name: "C".into(), day: None, about, vessels: vec![flask] }).unwrap()
+    }
+
+    #[test]
+    fn an_entry_the_server_takes_leaves_nothing_waiting() {
+        let (_tmp, mut s, lib, stand) = lab();
+        let t = a_graph(&mut s, &lib);
+        assert_eq!(s.waiting().unwrap().len(), 0, "the server took it, so nothing is owed");
+        assert_eq!(stand.got().len(), s.track(t).unwrap().events.len(), "and it got every entry");
+    }
+
+    #[test]
+    fn a_server_out_of_reach_keeps_the_work_and_the_entry() {
+        let (_tmp, mut s, lib, stand) = lab();
+        stand.set(Sent::OutOfReach("no network".into()));
+        let t = a_graph(&mut s, &lib);
+        // The person carries on: the entry is here, and what is owed is plain.
+        assert!(s.track(t).is_some(), "the graph was started even with the server away");
+        assert_eq!(s.waiting().unwrap().len(), s.track(t).unwrap().events.len(), "all of it is still owed");
+        assert!(stand.got().is_empty());
+
+        // Back in range, and it settles itself.
+        stand.set(Sent::Taken);
+        let sent = s.push().unwrap();
+        assert_eq!(sent, s.track(t).unwrap().events.len());
+        assert!(s.waiting().unwrap().is_empty(), "nothing is owed now");
+        assert_eq!(stand.got().len(), sent);
+    }
+
+    #[test]
+    fn what_the_server_refuses_is_not_written_down_here_either() {
+        let (_tmp, mut s, lib, _stand) = lab();
+        let t = a_graph(&mut s, &lib);
+        let was = s.track(t).unwrap().events.len();
+        _stand.set(Sent::Refused("LD has this experiment checked out until 16:20".into()));
+
+        let note = Entry { note: "Looked at it".into(), ..entry() };
+        let e = make::other(&mut s, t, note, Action::Noted { targets: vec![] }).unwrap_err().to_string();
+        assert!(e.contains("LD has this experiment checked out"), "{e}");
+        assert_eq!(s.track(t).unwrap().events.len(), was, "the graph is as it was");
+        assert!(s.waiting().unwrap().is_empty(), "and nothing is owed: it was never ours to write");
+    }
+
+    #[test]
+    fn a_save_cut_in_half_is_finished_by_the_next_push() {
+        let (_tmp, mut s, lib, stand) = lab();
+        let t = a_graph(&mut s, &lib);
+        let was = s.track(t).unwrap().events.len();
+
+        // The lid shut between writing the entry down as owed and writing it into the graph: this
+        // is the state the disk is left in, and all that is known about it.
+        let lost = Event {
+            id: Uuid::now_v7(),
+            track: t,
+            date: chrono::Local::now().date_naive(),
+            at: Some(entry().at),
+            by: "SB".into(),
+            note: String::new(),
+            recorded: Utc::now(),
+            origin: s.origin,
+            plan: None,
+            action: Action::Noted { targets: vec![] },
+        };
+        wait(s.db(), &lost).unwrap();
+        assert_eq!(s.waiting().unwrap().len(), 1);
+        assert!(!s.track(t).unwrap().events.iter().any(|e| e.id == lost.id), "it never reached the graph");
+
+        assert_eq!(s.push().unwrap(), 1);
+        assert!(s.track(t).unwrap().events.iter().any(|e| e.id == lost.id), "now it is in the graph");
+        assert!(s.waiting().unwrap().is_empty());
+        assert!(stand.got().contains(&lost.id), "and the server has it");
+        assert_eq!(s.track(t).unwrap().events.len(), was + 1);
     }
 }

@@ -213,6 +213,32 @@ One thing a pooler does need: PgBouncer must be allowed to track prepared statem
 hands back `prepared statement "s0" does not exist`. It is on by default on the hosted endpoints,
 and PgBouncer has supported it since 1.21.
 
+### Writing: the log comes first
+
+An entry is written down as owed before it is sent, and only taken off that list once the server
+has it. So a save cut in half — a lid closed, wifi dropped between one and the other — leaves the
+entry on the disk and leaves plain what still has to go. The next push finishes it, and the server
+taking an entry it already has is not a failure, so a save that got through and was never
+acknowledged settles itself.
+
+The three answers a server can give are kept apart, because they are not alike:
+
+| | what happens here |
+| --- | --- |
+| **taken** | written into the graph, and nothing is owed |
+| **out of reach** | written into the graph, and still owed: the person carries on |
+| **refused** | written nowhere at all |
+
+That last one is the point of telling them apart. A refusal means the server understood and said
+no — the experiment is checked out to somebody else — and a record of something a person was not
+allowed to do is worse than no record, because no merge afterwards can mend it. Where it is not
+clear which has happened, the answer is out of reach rather than refused: keeping an entry nobody
+wanted costs a retry, while discarding one that was only delayed costs somebody their afternoon.
+
+**Starting a graph checks it out.** A graph cannot be checked out before it exists, since starting
+it is what gives it its name, so whoever starts an experiment is given it. That is a separate step
+from writing the first entry, and it is the only time it happens.
+
 ### Not built yet
 
 - The write-through: `Store` still writes only to SQLite. Making its seventeen methods a trait, with

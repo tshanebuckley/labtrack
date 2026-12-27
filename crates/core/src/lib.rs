@@ -31,6 +31,7 @@ pub mod state;
 pub mod store;
 pub mod sync;
 pub mod tables;
+pub mod upstream;
 pub mod wells;
 
 pub use error::{Error, Result};

@@ -13,6 +13,7 @@ use labtrack_core::Result;
 use labtrack_core::error::Error;
 use labtrack_core::event::Event;
 use labtrack_core::lease::Lease;
+use labtrack_core::upstream::Sent;
 use native_tls::{Certificate, TlsConnector};
 use postgres::{Client, NoTls, Row};
 use postgres_native_tls::MakeTlsConnector;
@@ -460,5 +461,56 @@ impl Drop for Worker {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+}
+
+impl labtrack_core::upstream::Upstream for Server {
+    /// The three answers the store needs, told apart as carefully as they can be.
+    ///
+    /// Where it is not clear, the answer is out of reach rather than refused, and deliberately: an
+    /// entry called out of reach is kept and sent again, while one called refused is thrown away.
+    /// Keeping a entry nobody wanted costs a retry. Throwing away one that was only delayed costs
+    /// somebody their afternoon.
+    fn claim(&mut self, track: Uuid) -> Sent {
+        // For the ordinary quiet time: the first thing done to a new graph is making it, and the
+        // lease is renewed by working on it.
+        let until = labtrack_core::lease::Quiet::default().until(chrono::Local::now().fixed_offset(), "");
+        match self.take(track, until) {
+            Ok(_) => Sent::Taken,
+            Err(e) => match self.db.is_closed() {
+                true => Sent::OutOfReach(e.to_string()),
+                false => Sent::Refused(e.to_string()),
+            },
+        }
+    }
+
+    fn append(&mut self, events: &[Event]) -> labtrack_core::upstream::Sent {
+        match self.append_once(events) {
+            Ok(()) => Sent::Taken,
+            Err(Oops::Pg(e)) if gone(&e, &self.db) => match connect(&self.url) {
+                Ok(db) => {
+                    self.db = db;
+                    match self.append_once(events) {
+                        Ok(()) => Sent::Taken,
+                        Err(again) => said(again),
+                    }
+                }
+                Err(e) => Sent::OutOfReach(e.to_string()),
+            },
+            Err(other) => said(other),
+        }
+    }
+}
+
+/// What to call a failure the store has to act on.
+fn said(o: Oops) -> Sent {
+    match o {
+        // The trigger, or the lease check in the statement: the server knew and said no.
+        Oops::Refused => Sent::Refused("this experiment isn't checked out to you".into()),
+        Oops::Pg(e) => match e.as_db_error() {
+            Some(d) => Sent::Refused(d.message().to_string()),
+            None => Sent::OutOfReach(e.to_string()),
+        },
+        Oops::Json(e) => Sent::Refused(e.to_string()),
     }
 }

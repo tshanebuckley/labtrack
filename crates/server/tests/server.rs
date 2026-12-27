@@ -2,8 +2,12 @@
 //! so a laptop with no server still gets a green build.
 
 use chrono::{Duration, Utc};
-use labtrack_core::event::{Action, Event};
+use labtrack_core::event::{Action, Event, moment};
+use labtrack_core::library::Library;
+use labtrack_core::make::{self, Entry, NewVessel, Start};
+use labtrack_core::store::Store;
 use labtrack_server::{Server, Worker};
+use serde_json::json;
 use uuid::Uuid;
 
 fn base() -> Option<String> {
@@ -260,4 +264,39 @@ fn work_goes_to_a_thread_of_its_own_and_the_caller_carries_on() {
 
     slow.recv().unwrap().unwrap();
     assert!(watch.elapsed() >= std::time::Duration::from_secs(1), "the work did happen, on the other thread");
+}
+
+/// The whole way through: a store on a laptop, a real server, and the write-ahead log between them.
+#[test]
+fn a_store_writes_through_to_the_server_and_keeps_nothing_owed() {
+    let Some(base) = base() else { return };
+    let Some(_) = open_as("sb", "setting-up") else { return };
+    let Some(_) = open_as("ld", "setting-up") else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&tmp.path().join("lab.db")).unwrap();
+    let lib = Library::built_in();
+
+    // The graph has to be checked out before anything can be written to it.
+    let server = Server::open(&as_user(&base, "sb"), "bench-1").unwrap();
+    store.serves(Some(Box::new(server)));
+
+    let about = [("cell_line".to_string(), json!({"value": "H9"}).as_object().unwrap().clone())].into();
+    let flask = NewVessel { vessel: "flask_t75".into(), count: Some(1), ..Default::default() };
+    let start = Start { kind: "culture".into(), name: "Written through".into(), day: None, about, vessels: vec![flask] };
+    let at = Entry { at: moment(chrono::Local::now().date_naive(), "09:00").unwrap(), by: "SB".into(), ..Default::default() };
+
+    // Starting it checks it out, because there was nothing to check out before.
+    let made = make::start(&mut store, &lib, at.clone(), start).unwrap();
+    assert!(store.waiting().unwrap().is_empty(), "nothing is owed: the server took it as it went");
+
+    let mut watching = Server::open(&as_user(&base, "ld"), "hood-2").unwrap();
+    assert_eq!(watching.lease(made).unwrap().unwrap().holder, "sb", "whoever started it holds it");
+    assert_eq!(watching.events(made).unwrap().len(), store.track(made).unwrap().events.len(), "both hold the same entries");
+
+    // Somebody else now holds it, and what they refuse is not written down here either.
+    watching.take_over(made, soon()).unwrap();
+    let note = Entry { note: "Looked at it".into(), ..at };
+    let refused = make::other(&mut store, made, note, Action::Noted { targets: vec![] }).unwrap_err().to_string();
+    assert!(refused.contains("checked out"), "{refused}");
+    assert!(store.waiting().unwrap().is_empty(), "a refusal leaves nothing owed");
 }

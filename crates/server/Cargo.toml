@@ -13,3 +13,6 @@ chrono = { version = "0.4", features = ["serde"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 postgres-native-tls = "0.5.3"
 native-tls = "0.2.18"
+
+[dev-dependencies]
+tempfile = "3.27.0"

@@ -174,3 +174,14 @@ fn the_lease_holds_against_raw_sql_too() {
     sb.run(&raw(&mine)).expect("the holder may write");
     assert_eq!(sb.events(track).unwrap().iter().map(|e| e.id).collect::<Vec<_>>(), [mine.id]);
 }
+
+/// These tests skip themselves without a server, which is right for a laptop and for the Windows
+/// and macOS runners — and would also quietly hide the whole suite if the Linux runner ever stopped
+/// offering one. A skipped test and a passing test look alike in a log, so this one says the
+/// difference out loud.
+#[test]
+fn linux_ci_really_has_a_server_to_test_against() {
+    if std::env::var("CI").is_ok() && cfg!(target_os = "linux") {
+        assert!(url().is_some(), "Linux CI is meant to start a PostgreSQL, but LABTRACK_PG was empty, so every server test skipped");
+    }
+}

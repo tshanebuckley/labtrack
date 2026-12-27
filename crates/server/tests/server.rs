@@ -3,7 +3,7 @@
 
 use chrono::{Duration, Utc};
 use labtrack_core::event::{Action, Event};
-use labtrack_server::Server;
+use labtrack_server::{Server, Worker};
 use uuid::Uuid;
 
 fn base() -> Option<String> {
@@ -222,4 +222,42 @@ fn writing_works_even_when_the_connection_has_forgotten_which_computer_it_is() {
     sb.run("SELECT set_config('labtrack.computer', '', false)").unwrap();
     sb.append(&[entry(track, "sb")]).expect("the transaction says which computer it is");
     assert_eq!(sb.events(track).unwrap().len(), 1);
+}
+
+/// A laptop closed on the bench and opened at a desk comes back to a connection the server let go
+/// hours ago. Killing it from another connection is what that looks like from in here.
+#[test]
+fn a_connection_that_went_away_is_opened_again() {
+    let Some(mut sb) = open_as("sb", "bench-1") else { return };
+    let Some(mut adm) = open_as("adm", "server") else { return };
+    let track = Uuid::now_v7();
+    sb.take(track, soon()).unwrap();
+    sb.append(&[entry(track, "sb")]).unwrap();
+
+    adm.run("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'sb'").unwrap();
+
+    // Nothing about the lid being shut should reach the person who opens it.
+    assert_eq!(sb.events(track).unwrap().len(), 1, "reading opened another connection");
+    sb.append(&[entry(track, "sb")]).expect("and so did writing");
+    assert_eq!(sb.events(track).unwrap().len(), 2);
+    // The lease is a row on the server, not something the connection was holding, so it survived.
+    assert_eq!(sb.lease(track).unwrap().unwrap().holder, "sb");
+}
+
+/// The window draws on one thread. Work handed to the server must not stop it.
+#[test]
+fn work_goes_to_a_thread_of_its_own_and_the_caller_carries_on() {
+    let Some(base) = base() else { return };
+    let Some(_) = open_as("sb", "making-sure-the-role-is-there") else { return };
+    let worker = Worker::start(&as_user(&base, "sb"), "bench-1").expect("a worker");
+    let track = Uuid::now_v7();
+    worker.go(move |s| s.take(track, soon())).recv().unwrap().unwrap();
+
+    let slow = worker.go(|s| s.run("SELECT pg_sleep(1)"));
+    let watch = std::time::Instant::now();
+    assert!(slow.try_recv().is_err(), "it cannot have finished already");
+    assert!(watch.elapsed() < std::time::Duration::from_millis(100), "and we were not kept waiting for it");
+
+    slow.recv().unwrap().unwrap();
+    assert!(watch.elapsed() >= std::time::Duration::from_secs(1), "the work did happen, on the other thread");
 }

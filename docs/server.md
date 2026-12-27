@@ -190,21 +190,28 @@ backend is underneath.
 
 ### Connections
 
-A `Server` is one connection, opened once and used until it is dropped. There is no pool, no retry
-and no reconnection, and the app does not open one at all yet, so nothing about connections is
-settled; what follows is what the next piece has to deal with rather than what it does now.
+A `Server` is one connection. There is no pool of them, and for a lab there needn't be: six people
+are six connections, which the smallest PostgreSQL carries without noticing. Pooling is something a
+web service with hundreds of brief requests needs.
 
-- **A laptop sleeps.** The connection goes with it, and a dropped connection is also a lease that
-  stops being renewed. Noticing and opening a new one is the main thing missing.
-- **The calls block.** The app draws on one thread, so a query on it would stop the window. The
-  connection belongs on a thread of its own with the answers handed back.
-- **Pooling, if it ever comes.** A write says which computer it is inside its own transaction, so
-  it survives a pooler that works a transaction at a time — which is what the hosted pooled
-  endpoints are. It would be easy to lose that by moving the setting back to the connection, so
-  there is a test that empties the session's own copy before writing.
+**A laptop that slept comes back.** The connection is gone, and the next thing the person does
+opens another and goes through with it. Trying again is safe because of what is being tried: an
+entry carries its own id and is written with "do nothing if it is already there", and taking,
+giving back and reading a lease say the same thing the second time as the first. The lease itself
+survives, because it is a row on the server rather than something the connection was holding.
 
-The tests want a server: they run when `LABTRACK_PG` names one, and skip without it, which is both
-what Windows and macOS runners do and what a laptop with no server does. Linux CI starts one.
+**The work is on a thread of its own.** `Worker` owns the connection and takes jobs; a caller hands
+one over and gets a receiver back at once. labtrack draws its window on one thread, and a query on
+that thread would stop the window for as long as the lab's wifi felt like taking.
+
+**It works through a pooler.** A write says which computer it is inside its own transaction, so a
+pooler that hands out a connection per transaction — which is what the hosted pooled endpoints are
+— cannot take that knowledge away. Nothing at all is kept on the connection between statements.
+
+One thing a pooler does need: PgBouncer must be allowed to track prepared statements
+(`max_prepared_statements`), because the client prepares them and a pooler that cannot follow them
+hands back `prepared statement "s0" does not exist`. It is on by default on the hosted endpoints,
+and PgBouncer has supported it since 1.21.
 
 ### Not built yet
 
@@ -212,6 +219,7 @@ what Windows and macOS runners do and what a laptop with no server does. Linux C
   today's SQLite as one implementation and the server beside it, is the next piece.
 - Anything in the app: no screen shows who holds a graph, and nothing renews a lease while a person
   is working. The quiet times are therefore defaults nobody can yet change from the settings screen.
+  `Worker` is what the app should hold when that is built, not `Server`.
 
 ## Still to settle while building
 

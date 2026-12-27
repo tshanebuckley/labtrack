@@ -87,9 +87,53 @@ const LOCK: i64 = 0x1ab_71ac_c01d;
 /// A lab's server.
 pub struct Server {
     db: Client,
+    /// How to open it again, because a laptop that slept comes back to a connection that is gone.
+    url: String,
     /// Who is writing, and from where: every write is checked against the lease this pair holds.
     pub holder: String,
     pub computer: String,
+}
+
+/// What went wrong while writing: the connection, the writer's right to write, or the entry itself.
+/// Kept apart because only the first is worth trying again.
+enum Oops {
+    Pg(postgres::Error),
+    Json(serde_json::Error),
+    Refused,
+}
+
+impl Oops {
+    fn into_error(self) -> Error {
+        match self {
+            Oops::Pg(e) => bad(e),
+            Oops::Json(e) => e.into(),
+            Oops::Refused => Error::Rule("this experiment isn't checked out to you, so nothing was written".into()),
+        }
+    }
+}
+
+/// Whether this error means the connection itself is gone, rather than the statement being wrong.
+///
+/// A connection that was cut does not always say so straight away: the server sends a last word
+/// first, and the client only notices the socket afterwards. So the kind of error matters as much
+/// as whether the client has caught up — a laptop coming back from sleep arrives here with the
+/// server's "terminating connection due to administrator command", and nothing closed yet.
+fn gone(e: &postgres::Error, db: &Client) -> bool {
+    use postgres::error::SqlState as S;
+    if e.is_closed() || db.is_closed() {
+        return true;
+    }
+    matches!(e.code(), Some(c) if [
+        S::ADMIN_SHUTDOWN,
+        S::CRASH_SHUTDOWN,
+        S::CANNOT_CONNECT_NOW,
+        S::CONNECTION_EXCEPTION,
+        S::CONNECTION_DOES_NOT_EXIST,
+        S::CONNECTION_FAILURE,
+        S::SQLCLIENT_UNABLE_TO_ESTABLISH_SQLCONNECTION,
+        S::SQLSERVER_REJECTED_ESTABLISHMENT_OF_SQLCONNECTION,
+    ]
+    .contains(c))
 }
 
 fn bad(e: postgres::Error) -> Error {
@@ -123,24 +167,30 @@ impl Server {
     /// Who the holder is comes from the role signed in as, not from an argument: a lease is only
     /// worth anything if the person holding it cannot be claimed by somebody else.
     pub fn open(url: &str, computer: &str) -> Result<Self> {
-        let (url, ca) = split_root_cert(url);
-        let mut db = match url.contains("sslmode=disable") {
-            true => Client::connect(&url, NoTls).map_err(bad)?,
-            false => Client::connect(&url, tls(ca.as_deref())?).map_err(bad)?,
-        };
+        let mut db = connect(url)?;
         let holder: String = db.query_one("SELECT current_user::text", &[]).map_err(bad)?.get(0);
-        let mut server = Self { db, holder, computer: computer.into() };
+        let mut server = Self { db, url: url.into(), holder, computer: computer.into() };
         server.migrate()?;
-        server.say_who()?;
         Ok(server)
     }
 
-    /// Tell the connection which computer is writing on it, which the lease trigger reads. The
-    /// person is not sent: the database already knows who signed in.
-    fn say_who(&mut self) -> Result<()> {
-        let computer = self.computer.clone();
-        self.db.query("SELECT set_config('labtrack.computer', $1, false)", &[&computer]).map_err(bad)?;
-        Ok(())
+    /// Do something with the connection, and if the connection turns out to be gone, open another
+    /// and do it once more.
+    ///
+    /// A laptop closed on the bench and opened at a desk comes back to a connection the server let
+    /// go hours ago, and the person who opens the lid should not have to know that. Trying again is
+    /// safe because of what is being tried: an entry carries its own id and is written with "do
+    /// nothing if it is already there", and taking, giving back and reading a lease all say the
+    /// same thing the second time as the first.
+    fn with<T>(&mut self, mut go: impl FnMut(&mut Client) -> std::result::Result<T, postgres::Error>) -> Result<T> {
+        match go(&mut self.db) {
+            Ok(got) => Ok(got),
+            Err(e) if gone(&e, &self.db) => {
+                self.db = connect(&self.url)?;
+                go(&mut self.db).map_err(bad)
+            }
+            Err(e) => Err(bad(e)),
+        }
     }
 
     fn migrate(&mut self) -> Result<()> {
@@ -164,9 +214,9 @@ impl Server {
 
     /// Check a graph out until `until`, or say who has it. Taking one you already hold renews it.
     pub fn take(&mut self, track: Uuid, until: DateTime<FixedOffset>) -> Result<Lease> {
-        let row = self
-            .db
-            .query_opt(
+        let computer = self.computer.clone();
+        let row = self.with(|db| {
+            db.query_opt(
                 "INSERT INTO leases (track, holder, computer, taken, until) VALUES ($1, current_user::text, $2, now(), $3)
                  ON CONFLICT (track) DO UPDATE SET
                      holder = current_user::text, computer = $2, until = $3,
@@ -175,9 +225,9 @@ impl Server {
                  WHERE leases.until <= now()
                     OR (leases.holder = current_user::text AND leases.computer = $2)
                  RETURNING track, holder, computer, taken, until",
-                &[&track, &self.computer, &until],
+                &[&track, &computer, &until],
             )
-            .map_err(bad)?;
+        })?;
         match row {
             Some(r) => Ok(lease_of(&r)),
             None => match self.lease(track)? {
@@ -189,45 +239,56 @@ impl Server {
 
     /// Who holds a graph, if anyone. A lease that has run out is still a row; `Lease::live` says.
     pub fn lease(&mut self, track: Uuid) -> Result<Option<Lease>> {
-        let row = self.db.query_opt("SELECT track, holder, computer, taken, until FROM leases WHERE track = $1", &[&track]).map_err(bad)?;
+        let row = self.with(|db| db.query_opt("SELECT track, holder, computer, taken, until FROM leases WHERE track = $1", &[&track]))?;
         Ok(row.as_ref().map(lease_of))
     }
 
     /// Give a graph back, so somebody else can have it without waiting.
     pub fn release(&mut self, track: Uuid) -> Result<()> {
-        self.db
-            .execute("DELETE FROM leases WHERE track = $1 AND holder = current_user::text AND computer = $2", &[&track, &self.computer])
-            .map_err(bad)?;
+        let computer = self.computer.clone();
+        self.with(|db| {
+            db.execute("DELETE FROM leases WHERE track = $1 AND holder = current_user::text AND computer = $2", &[&track, &computer])
+        })?;
         Ok(())
     }
 
     /// Take a graph from whoever has it. Only an administrator, and never quietly: this is the case
     /// where somebody is offline and still writing, and it will cost them a merge.
     pub fn take_over(&mut self, track: Uuid, until: DateTime<FixedOffset>) -> Result<Lease> {
-        let row = self
-            .db
-            .query_one(
+        let computer = self.computer.clone();
+        let row = self.with(|db| {
+            db.query_one(
                 "INSERT INTO leases (track, holder, computer, taken, until) VALUES ($1, current_user::text, $2, now(), $3)
                  ON CONFLICT (track) DO UPDATE SET holder = current_user::text, computer = $2, taken = now(), until = $3
                  RETURNING track, holder, computer, taken, until",
-                &[&track, &self.computer, &until],
+                &[&track, &computer, &until],
             )
-            .map_err(bad)?;
+        })?;
         Ok(lease_of(&row))
     }
 
     /// Write entries, which only happens while their graph is checked out to this person on this
     /// computer. The lease is part of the statement, so the database refuses rather than labtrack.
     pub fn append(&mut self, events: &[Event]) -> Result<()> {
-        let mut tx = self.db.transaction().map_err(bad)?;
-        // Said again inside the transaction, and only for it. A pooler that hands out a connection
-        // per transaction rather than per session — which is what the hosted pooled endpoints are —
-        // may give this transaction a connection that never heard of us, and the lease trigger
-        // would then refuse a write the person is perfectly entitled to make.
+        match self.append_once(events) {
+            Ok(()) => Ok(()),
+            Err(Oops::Pg(e)) if gone(&e, &self.db) => {
+                self.db = connect(&self.url)?;
+                self.append_once(events).map_err(Oops::into_error)
+            }
+            Err(other) => Err(other.into_error()),
+        }
+    }
+
+    fn append_once(&mut self, events: &[Event]) -> std::result::Result<(), Oops> {
         let computer = self.computer.clone();
-        tx.query("SELECT set_config('labtrack.computer', $1, true)", &[&computer]).map_err(bad)?;
+        let mut tx = self.db.transaction().map_err(Oops::Pg)?;
+        // Said inside the transaction, and only for it. A pooler that works a transaction at a time
+        // gives it whichever connection is free, so nothing told to a connection at sign-in can be
+        // relied on here.
+        tx.query("SELECT set_config('labtrack.computer', $1, true)", &[&computer]).map_err(Oops::Pg)?;
         for e in events {
-            let body = serde_json::to_value(e)?;
+            let body = serde_json::to_value(e).map_err(Oops::Json)?;
             let n = tx
                 .execute(
                     "INSERT INTO events (id, track, date, by, recorded, origin, body)
@@ -235,31 +296,31 @@ impl Server {
                      WHERE EXISTS (SELECT 1 FROM leases
                                    WHERE track = $2 AND holder = current_user::text AND computer = $8 AND until > now())
                      ON CONFLICT (id) DO NOTHING",
-                    &[&e.id, &e.track, &e.date, &e.by, &e.recorded, &e.origin, &body, &self.computer],
+                    &[&e.id, &e.track, &e.date, &e.by, &e.recorded, &e.origin, &body, &computer],
                 )
-                .map_err(bad)?;
+                .map_err(Oops::Pg)?;
             if n == 0 {
                 // Either the lease is not ours, or the entry was already here: the second is not a
                 // failure, since a laptop catching up may send what the server already has.
-                let already = tx.query_opt("SELECT 1 FROM events WHERE id = $1", &[&e.id]).map_err(bad)?.is_some();
+                let already = tx.query_opt("SELECT 1 FROM events WHERE id = $1", &[&e.id]).map_err(Oops::Pg)?.is_some();
                 if !already {
-                    return Err(Error::Rule("this experiment isn't checked out to you, so nothing was written".into()));
+                    return Err(Oops::Refused);
                 }
             }
         }
-        tx.commit().map_err(bad)?;
+        tx.commit().map_err(Oops::Pg)?;
         Ok(())
     }
 
     /// Every entry of a graph, oldest first, to replay into the graph itself.
     pub fn events(&mut self, track: Uuid) -> Result<Vec<Event>> {
-        let rows = self.db.query("SELECT body FROM events WHERE track = $1 ORDER BY recorded, id", &[&track]).map_err(bad)?;
+        let rows = self.with(|db| db.query("SELECT body FROM events WHERE track = $1 ORDER BY recorded, id", &[&track]))?;
         rows.iter().map(|r| Ok(serde_json::from_value(r.get(0))?)).collect()
     }
 
     /// Which graphs the server knows of.
     pub fn tracks(&mut self) -> Result<Vec<Uuid>> {
-        let rows = self.db.query("SELECT DISTINCT track FROM events ORDER BY track", &[]).map_err(bad)?;
+        let rows = self.with(|db| db.query("SELECT DISTINCT track FROM events ORDER BY track", &[]))?;
         Ok(rows.iter().map(|r| r.get(0)).collect())
     }
 
@@ -267,30 +328,38 @@ impl Server {
     /// the difference between a database reached over TLS and one reached in the clear is not
     /// visible anywhere else, and the second is only reasonable over a socket on the same machine.
     pub fn encrypted(&mut self) -> Result<bool> {
-        let row = self.db.query_one("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()", &[]).map_err(bad)?;
+        let row = self.with(|db| db.query_one("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()", &[]))?;
         Ok(row.get(0))
     }
 
     /// A statement straight to the server, for a person looking after it. Not a way around the
     /// lease: the triggers on `events` hold whatever is run here.
     pub fn run(&mut self, sql: &str) -> Result<u64> {
-        self.db.execute(sql, &[]).map_err(bad)
+        let computer = self.computer.clone();
+        let sql = sql.to_string();
+        self.with(move |db| {
+            let mut tx = db.transaction()?;
+            tx.query("SELECT set_config('labtrack.computer', $1, true)", &[&computer])?;
+            let n = tx.execute(sql.as_str(), &[])?;
+            tx.commit()?;
+            Ok(n)
+        })
     }
 
     /// What a graph was started with, so another computer runs the same analyses.
     pub fn pin(&mut self, track: Uuid, module: &str, commit: &str) -> Result<()> {
-        self.db
-            .execute(
+        self.with(|db| {
+            db.execute(
                 "INSERT INTO pins (track, module, commit_id) VALUES ($1, $2, $3)
                  ON CONFLICT (track, module) DO NOTHING",
                 &[&track, &module, &commit],
             )
-            .map_err(bad)?;
+        })?;
         Ok(())
     }
 
     pub fn pins(&mut self, track: Uuid) -> Result<Vec<(String, String)>> {
-        let rows = self.db.query("SELECT module, commit_id FROM pins WHERE track = $1 ORDER BY module", &[&track]).map_err(bad)?;
+        let rows = self.with(|db| db.query("SELECT module, commit_id FROM pins WHERE track = $1 ORDER BY module", &[&track]))?;
         Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
     }
 }
@@ -312,6 +381,15 @@ fn split_root_cert(url: &str) -> (String, Option<String>) {
 /// TLS, trusting the machine's own roots, and the database's certificate as well when one is named.
 /// A hosted PostgreSQL signs its certificate with the provider's CA rather than a public one, so
 /// without that file the connection is refused by us rather than by them.
+/// Open a connection, encrypted unless the URL says plainly not to be.
+fn connect(url: &str) -> Result<Client> {
+    let (url, ca) = split_root_cert(url);
+    match url.contains("sslmode=disable") {
+        true => Client::connect(&url, NoTls).map_err(bad),
+        false => Client::connect(&url, tls(ca.as_deref())?).map_err(bad),
+    }
+}
+
 fn tls(ca: Option<&str>) -> Result<MakeTlsConnector> {
     let mut build = TlsConnector::builder();
     if let Some(path) = ca {
@@ -327,4 +405,60 @@ fn lease_of(r: &Row) -> Lease {
     let taken: DateTime<Utc> = r.get(3);
     let until: DateTime<Utc> = r.get(4);
     Lease { track: r.get(0), holder: r.get(1), computer: r.get(2), taken: taken.into(), until: until.into() }
+}
+
+/// The server on a thread of its own.
+///
+/// Every call here waits on the network, and labtrack draws its window on one thread: a query on
+/// that thread stops the window until the server answers, which over a lab's wifi is long enough
+/// to see. So the connection lives on a thread of its own and work is handed to it, with the
+/// answer coming back when it comes.
+pub struct Worker {
+    jobs: Option<std::sync::mpsc::Sender<Job>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+type Job = Box<dyn FnOnce(&mut Server) + Send>;
+
+impl Worker {
+    /// Open the connection and put it on its own thread. The opening happens here, so a URL that
+    /// is wrong, or a server that cannot be reached, is an error now rather than a silence later.
+    pub fn start(url: &str, computer: &str) -> Result<Self> {
+        let mut server = Server::open(url, computer)?;
+        let (jobs, taking) = std::sync::mpsc::channel::<Job>();
+        let thread = std::thread::spawn(move || {
+            for job in taking {
+                job(&mut server);
+            }
+        });
+        Ok(Self { jobs: Some(jobs), thread: Some(thread) })
+    }
+
+    /// Hand the server something to do. Returns at once; the answer arrives on the receiver, which
+    /// the window can look at whenever it is drawing anyway.
+    pub fn go<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Server) -> Result<T> + Send + 'static,
+    ) -> std::sync::mpsc::Receiver<Result<T>> {
+        let (done, answer) = std::sync::mpsc::channel();
+        let job: Job = Box::new(move |server| {
+            let _ = done.send(work(server));
+        });
+        if let Some(jobs) = &self.jobs {
+            // The thread is gone only if it panicked; the receiver then ends, which says the same.
+            let _ = jobs.send(job);
+        }
+        answer
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // Dropping the sender ends the thread's loop; then wait for whatever it was in the middle
+        // of, so a connection is never cut off mid-write.
+        self.jobs.take();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
 }

@@ -156,10 +156,34 @@ comparable without anyone checking.
   computer, and reading them back to replay;
 - the pins a graph was started with.
 
-The refusal is the database's, not labtrack's. A trigger on `events` checks the lease against who
-the connection says is writing, so a labtrack that forgot to ask, a script, or somebody at a psql
-prompt all meet the same answer. There is a test that goes around the Rust entirely and writes
-straight at the table to prove it.
+The refusal is the database's, not labtrack's. A trigger on `events` checks the lease before an
+entry goes in, so a labtrack that forgot to ask, a script, or somebody at a psql prompt all meet
+the same answer. There is a test that goes around the Rust entirely and writes straight at the
+table to prove it.
+
+### Who a person is, is the role they signed in as
+
+The holder of a lease is the PostgreSQL role, read from the connection with `current_user`, and
+never a name the client supplies. This is the whole reason there is no server in front of the
+database: a middle tier would be there to establish who is asking, and PostgreSQL has already done
+that at sign-in. A client that announced itself as a colleague would only be announcing it to
+itself.
+
+So a lab gives each person a role. The computer is still the client's own word, which is safe
+because it only tells a person's own two machines apart; claiming a different one costs them their
+own lease and nobody else's.
+
+### Reaching it
+
+The URL is the ordinary libpq one, and TLS is asked for the ordinary way: `sslmode=require`, and
+`sslrootcert=` naming the provider's certificate, which is how a hosted PostgreSQL hands one out.
+A hosted database signs its certificate with its own CA rather than a public one, so without that
+file the connection is refused — by us, before anything is sent. `sslmode=disable` exists for a
+socket on the same machine, which is the only place it is reasonable.
+
+`Server::encrypted` says whether the connection that was made is in fact encrypted, because the
+difference is not visible anywhere else, and a lab should not have to take the client's word for
+it.
 
 `labtrack_core::lease` holds the lease itself and the quiet times, which the app needs whichever
 backend is underneath.

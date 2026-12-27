@@ -6,12 +6,26 @@ use labtrack_core::event::{Action, Event};
 use labtrack_server::Server;
 use uuid::Uuid;
 
-fn url() -> Option<String> {
+fn base() -> Option<String> {
     std::env::var("LABTRACK_PG").ok().filter(|s| !s.is_empty())
 }
+/// The same connection, signed in as somebody else. Each person is a role of their own, because the
+/// role is where the server gets their name from, so this is also how the lab would really be set up.
+fn as_user(base: &str, who: &str) -> String {
+    let mut parts: Vec<String> = base.split_whitespace().map(str::to_string).collect();
+    match parts.iter_mut().find(|p| p.starts_with("user=")) {
+        Some(p) => *p = format!("user={who}"),
+        None => parts.push(format!("user={who}")),
+    }
+    parts.join(" ")
+}
 /// Each test works on graphs of its own, so they can share one database.
-fn open(holder: &str, computer: &str) -> Option<Server> {
-    Some(Server::open(&url()?, holder, computer).expect("the server is there"))
+fn open_as(who: &str, computer: &str) -> Option<Server> {
+    let base = base()?;
+    let mut lab = Server::open(&base, "setting-up").expect("the server is there");
+    // Already there is not a failure: the tests run at the same time and all want the same people.
+    let _ = lab.run(&format!("CREATE ROLE {who} LOGIN SUPERUSER"));
+    Some(Server::open(&as_user(&base, who), computer).expect("signing in as that person"))
 }
 fn entry(track: Uuid, by: &str) -> Event {
     Event {
@@ -33,7 +47,7 @@ fn soon() -> chrono::DateTime<chrono::FixedOffset> {
 
 #[test]
 fn what_is_written_under_a_lease_reads_back_the_same() {
-    let Some(mut s) = open("SB", "bench-1") else { return };
+    let Some(mut s) = open_as("sb", "bench-1") else { return };
     let track = Uuid::now_v7();
     s.take(track, soon()).unwrap();
     let written = vec![entry(track, "SB"), entry(track, "SB")];
@@ -47,8 +61,8 @@ fn what_is_written_under_a_lease_reads_back_the_same() {
 
 #[test]
 fn the_database_itself_refuses_a_write_without_the_lease() {
-    let Some(mut sb) = open("SB", "bench-1") else { return };
-    let Some(mut ld) = open("LD", "hood-2") else { return };
+    let Some(mut sb) = open_as("sb", "bench-1") else { return };
+    let Some(mut ld) = open_as("ld", "hood-2") else { return };
     let track = Uuid::now_v7();
     sb.take(track, soon()).unwrap();
 
@@ -64,23 +78,23 @@ fn the_database_itself_refuses_a_write_without_the_lease() {
 
 #[test]
 fn two_people_cannot_hold_the_same_experiment() {
-    let Some(mut sb) = open("SB", "bench-1") else { return };
-    let Some(mut ld) = open("LD", "hood-2") else { return };
+    let Some(mut sb) = open_as("sb", "bench-1") else { return };
+    let Some(mut ld) = open_as("ld", "hood-2") else { return };
     let track = Uuid::now_v7();
     sb.take(track, soon()).unwrap();
     let e = ld.take(track, soon()).unwrap_err().to_string();
-    assert!(e.contains("SB has this experiment checked out"), "{e}");
+    assert!(e.contains("sb has this experiment checked out"), "{e}");
 
     // Giving it back lets the next person have it.
     sb.release(track).unwrap();
     let held = ld.take(track, soon()).unwrap();
-    assert_eq!((held.holder.as_str(), held.computer.as_str()), ("LD", "hood-2"));
+    assert_eq!((held.holder.as_str(), held.computer.as_str()), ("ld", "hood-2"));
 }
 
 #[test]
 fn a_lease_that_has_run_out_holds_nothing() {
-    let Some(mut sb) = open("SB", "bench-1") else { return };
-    let Some(mut ld) = open("LD", "hood-2") else { return };
+    let Some(mut sb) = open_as("sb", "bench-1") else { return };
+    let Some(mut ld) = open_as("ld", "hood-2") else { return };
     let track = Uuid::now_v7();
     sb.take(track, (Utc::now() - Duration::minutes(1)).fixed_offset()).unwrap();
 
@@ -93,7 +107,7 @@ fn a_lease_that_has_run_out_holds_nothing() {
 
 #[test]
 fn renewing_keeps_the_lease_rather_than_starting_it_again() {
-    let Some(mut sb) = open("SB", "bench-1") else { return };
+    let Some(mut sb) = open_as("sb", "bench-1") else { return };
     let track = Uuid::now_v7();
     let first = sb.take(track, (Utc::now() + Duration::minutes(10)).fixed_offset()).unwrap();
     let again = sb.take(track, soon()).unwrap();
@@ -103,12 +117,12 @@ fn renewing_keeps_the_lease_rather_than_starting_it_again() {
 
 #[test]
 fn an_administrator_can_take_an_experiment_from_someone() {
-    let Some(mut sb) = open("SB", "bench-1") else { return };
-    let Some(mut admin) = open("ADM", "server") else { return };
+    let Some(mut sb) = open_as("sb", "bench-1") else { return };
+    let Some(mut admin) = open_as("adm", "server") else { return };
     let track = Uuid::now_v7();
     sb.take(track, soon()).unwrap();
     let taken = admin.take_over(track, soon()).unwrap();
-    assert_eq!(taken.holder, "ADM");
+    assert_eq!(taken.holder, "adm");
     // And now SB cannot write, which is exactly the cost the design says it has.
     let e = sb.append(&[entry(track, "SB")]).unwrap_err().to_string();
     assert!(e.contains("isn't checked out to you"), "{e}");
@@ -116,7 +130,7 @@ fn an_administrator_can_take_an_experiment_from_someone() {
 
 #[test]
 fn an_entry_the_server_already_has_is_not_a_failure() {
-    let Some(mut sb) = open("SB", "bench-1") else { return };
+    let Some(mut sb) = open_as("sb", "bench-1") else { return };
     let track = Uuid::now_v7();
     sb.take(track, soon()).unwrap();
     let one = entry(track, "SB");
@@ -127,7 +141,7 @@ fn an_entry_the_server_already_has_is_not_a_failure() {
 
 #[test]
 fn entries_cannot_be_changed_or_deleted() {
-    let Some(mut sb) = open("SB", "bench-1") else { return };
+    let Some(mut sb) = open_as("sb", "bench-1") else { return };
     let track = Uuid::now_v7();
     sb.take(track, soon()).unwrap();
     sb.append(&[entry(track, "SB")]).unwrap();
@@ -140,7 +154,7 @@ fn entries_cannot_be_changed_or_deleted() {
 
 #[test]
 fn the_pins_travel_with_the_graph() {
-    let Some(mut sb) = open("SB", "bench-1") else { return };
+    let Some(mut sb) = open_as("sb", "bench-1") else { return };
     let track = Uuid::now_v7();
     sb.pin(track, "qpcr", "abc123").unwrap();
     sb.pin(track, "core", "def456").unwrap();
@@ -150,8 +164,8 @@ fn the_pins_travel_with_the_graph() {
 
 #[test]
 fn the_lease_holds_against_raw_sql_too() {
-    let Some(mut sb) = open("SB", "bench-1") else { return };
-    let Some(mut ld) = open("LD", "hood-2") else { return };
+    let Some(mut sb) = open_as("sb", "bench-1") else { return };
+    let Some(mut ld) = open_as("ld", "hood-2") else { return };
     let track = Uuid::now_v7();
     sb.take(track, soon()).unwrap();
 
@@ -182,6 +196,17 @@ fn the_lease_holds_against_raw_sql_too() {
 #[test]
 fn linux_ci_really_has_a_server_to_test_against() {
     if std::env::var("CI").is_ok() && cfg!(target_os = "linux") {
-        assert!(url().is_some(), "Linux CI is meant to start a PostgreSQL, but LABTRACK_PG was empty, so every server test skipped");
+        assert!(base().is_some(), "Linux CI is meant to start a PostgreSQL, but LABTRACK_PG was empty, so every server test skipped");
     }
+}
+
+/// The TLS the URL asked for is the TLS that happened. Run the suite against a hosted database and
+/// this says so; run it against a socket with sslmode=disable and it says that instead. Either way
+/// nobody has to take the connection's word for it.
+#[test]
+fn the_connection_is_encrypted_unless_it_was_told_not_to_be() {
+    let Some(base) = base() else { return };
+    let Some(mut sb) = open_as("sb", "bench-1") else { return };
+    let wanted = !base.contains("sslmode=disable");
+    assert_eq!(sb.encrypted().unwrap(), wanted, "asked for TLS: {wanted}");
 }

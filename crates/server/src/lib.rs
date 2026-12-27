@@ -13,7 +13,9 @@ use labtrack_core::Result;
 use labtrack_core::error::Error;
 use labtrack_core::event::Event;
 use labtrack_core::lease::Lease;
+use native_tls::{Certificate, TlsConnector};
 use postgres::{Client, NoTls, Row};
+use postgres_native_tls::MakeTlsConnector;
 use uuid::Uuid;
 
 /// What the database is built of. Appended to, never rewritten, as labtrack's own migrations are.
@@ -50,14 +52,17 @@ const MIGRATIONS: &[&str] = &["
     );
 
     -- The lease, enforced by the database rather than by whoever is writing. A labtrack that
-    -- forgot to check, a script, or somebody at a psql prompt all meet the same refusal. Who is
-    -- writing comes from the connection, set when it is opened.
+    -- forgot to check, a script, or somebody at a psql prompt all meet the same refusal.
+    --
+    -- Who is writing is the role they signed in as, which they cannot say otherwise: a client that
+    -- claimed to be a colleague would only be claiming it to itself. The computer is the client's
+    -- own word, which is safe because it only tells a person's two machines apart.
     CREATE FUNCTION events_leased() RETURNS trigger AS $$
         BEGIN
             IF NOT EXISTS (
                 SELECT 1 FROM leases
                 WHERE track = NEW.track
-                  AND holder = current_setting('labtrack.holder', true)
+                  AND holder = current_user::text
                   AND computer = current_setting('labtrack.computer', true)
                   AND until > now()
             ) THEN
@@ -92,29 +97,49 @@ fn bad(e: postgres::Error) -> Error {
     // is no use to the person reading it or to whoever is looking at the log.
     let said = match e.as_db_error() {
         Some(d) => d.message().to_string(),
-        None => e.to_string(),
+        // A connection that never got there has no database error, and says only "error connecting
+        // to server" while keeping the reason underneath it.
+        None => {
+            let mut said = e.to_string();
+            let mut cause: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&e);
+            while let Some(c) = cause {
+                said.push_str(&format!(": {c}"));
+                cause = c.source();
+            }
+            said
+        }
     };
     Error::Rule(format!("the server: {said}"))
 }
 
 impl Server {
-    /// Connect and bring the database up to date. The URL is the ordinary libpq one.
-    pub fn open(url: &str, holder: &str, computer: &str) -> Result<Self> {
-        let db = Client::connect(url, NoTls).map_err(bad)?;
-        let mut server = Self { db, holder: holder.into(), computer: computer.into() };
+    /// Connect and bring the database up to date.
+    ///
+    /// The URL is the ordinary libpq one, and so is how TLS is asked for: a hosted database wants
+    /// `sslmode=require` and usually its own certificate, named as `sslrootcert=/path/ca.crt`,
+    /// which is how DigitalOcean and the rest hand theirs out. `sslmode=disable` is for a socket
+    /// on the same machine, which is the only place it is reasonable.
+    ///
+    /// Who the holder is comes from the role signed in as, not from an argument: a lease is only
+    /// worth anything if the person holding it cannot be claimed by somebody else.
+    pub fn open(url: &str, computer: &str) -> Result<Self> {
+        let (url, ca) = split_root_cert(url);
+        let mut db = match url.contains("sslmode=disable") {
+            true => Client::connect(&url, NoTls).map_err(bad)?,
+            false => Client::connect(&url, tls(ca.as_deref())?).map_err(bad)?,
+        };
+        let holder: String = db.query_one("SELECT current_user::text", &[]).map_err(bad)?.get(0);
+        let mut server = Self { db, holder, computer: computer.into() };
         server.migrate()?;
         server.say_who()?;
         Ok(server)
     }
 
-    /// Tell the connection who is writing on it, which is what the lease trigger reads.
+    /// Tell the connection which computer is writing on it, which the lease trigger reads. The
+    /// person is not sent: the database already knows who signed in.
     fn say_who(&mut self) -> Result<()> {
-        self.db
-            .query(
-                "SELECT set_config('labtrack.holder', $1, false), set_config('labtrack.computer', $2, false)",
-                &[&self.holder.clone(), &self.computer.clone()],
-            )
-            .map_err(bad)?;
+        let computer = self.computer.clone();
+        self.db.query("SELECT set_config('labtrack.computer', $1, false)", &[&computer]).map_err(bad)?;
         Ok(())
     }
 
@@ -142,15 +167,15 @@ impl Server {
         let row = self
             .db
             .query_opt(
-                "INSERT INTO leases (track, holder, computer, taken, until) VALUES ($1, $2, $3, now(), $4)
+                "INSERT INTO leases (track, holder, computer, taken, until) VALUES ($1, current_user::text, $2, now(), $3)
                  ON CONFLICT (track) DO UPDATE SET
-                     holder = $2, computer = $3, until = $4,
-                     taken = CASE WHEN leases.holder = $2 AND leases.computer = $3 AND leases.until > now()
+                     holder = current_user::text, computer = $2, until = $3,
+                     taken = CASE WHEN leases.holder = current_user::text AND leases.computer = $2 AND leases.until > now()
                                   THEN leases.taken ELSE now() END
                  WHERE leases.until <= now()
-                    OR (leases.holder = $2 AND leases.computer = $3)
+                    OR (leases.holder = current_user::text AND leases.computer = $2)
                  RETURNING track, holder, computer, taken, until",
-                &[&track, &self.holder, &self.computer, &until],
+                &[&track, &self.computer, &until],
             )
             .map_err(bad)?;
         match row {
@@ -171,7 +196,7 @@ impl Server {
     /// Give a graph back, so somebody else can have it without waiting.
     pub fn release(&mut self, track: Uuid) -> Result<()> {
         self.db
-            .execute("DELETE FROM leases WHERE track = $1 AND holder = $2 AND computer = $3", &[&track, &self.holder, &self.computer])
+            .execute("DELETE FROM leases WHERE track = $1 AND holder = current_user::text AND computer = $2", &[&track, &self.computer])
             .map_err(bad)?;
         Ok(())
     }
@@ -182,10 +207,10 @@ impl Server {
         let row = self
             .db
             .query_one(
-                "INSERT INTO leases (track, holder, computer, taken, until) VALUES ($1, $2, $3, now(), $4)
-                 ON CONFLICT (track) DO UPDATE SET holder = $2, computer = $3, taken = now(), until = $4
+                "INSERT INTO leases (track, holder, computer, taken, until) VALUES ($1, current_user::text, $2, now(), $3)
+                 ON CONFLICT (track) DO UPDATE SET holder = current_user::text, computer = $2, taken = now(), until = $3
                  RETURNING track, holder, computer, taken, until",
-                &[&track, &self.holder, &self.computer, &until],
+                &[&track, &self.computer, &until],
             )
             .map_err(bad)?;
         Ok(lease_of(&row))
@@ -202,9 +227,9 @@ impl Server {
                     "INSERT INTO events (id, track, date, by, recorded, origin, body)
                      SELECT $1, $2, $3, $4, $5, $6, $7
                      WHERE EXISTS (SELECT 1 FROM leases
-                                   WHERE track = $2 AND holder = $8 AND computer = $9 AND until > now())
+                                   WHERE track = $2 AND holder = current_user::text AND computer = $8 AND until > now())
                      ON CONFLICT (id) DO NOTHING",
-                    &[&e.id, &e.track, &e.date, &e.by, &e.recorded, &e.origin, &body, &self.holder, &self.computer],
+                    &[&e.id, &e.track, &e.date, &e.by, &e.recorded, &e.origin, &body, &self.computer],
                 )
                 .map_err(bad)?;
             if n == 0 {
@@ -232,6 +257,14 @@ impl Server {
         Ok(rows.iter().map(|r| r.get(0)).collect())
     }
 
+    /// Whether this connection is encrypted. Worth showing a person setting a lab server up, since
+    /// the difference between a database reached over TLS and one reached in the clear is not
+    /// visible anywhere else, and the second is only reasonable over a socket on the same machine.
+    pub fn encrypted(&mut self) -> Result<bool> {
+        let row = self.db.query_one("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()", &[]).map_err(bad)?;
+        Ok(row.get(0))
+    }
+
     /// A statement straight to the server, for a person looking after it. Not a way around the
     /// lease: the triggers on `events` hold whatever is run here.
     pub fn run(&mut self, sql: &str) -> Result<u64> {
@@ -254,6 +287,34 @@ impl Server {
         let rows = self.db.query("SELECT module, commit_id FROM pins WHERE track = $1 ORDER BY module", &[&track]).map_err(bad)?;
         Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
     }
+}
+
+/// libpq takes `sslrootcert` in the URL; postgres::Config does not know it and refuses the lot, so
+/// it is taken out here and used to build the connector instead.
+fn split_root_cert(url: &str) -> (String, Option<String>) {
+    let mut kept: Vec<&str> = vec![];
+    let mut ca = None;
+    for part in url.split_whitespace() {
+        match part.strip_prefix("sslrootcert=") {
+            Some(path) => ca = Some(path.to_string()),
+            None => kept.push(part),
+        }
+    }
+    (kept.join(" "), ca)
+}
+
+/// TLS, trusting the machine's own roots, and the database's certificate as well when one is named.
+/// A hosted PostgreSQL signs its certificate with the provider's CA rather than a public one, so
+/// without that file the connection is refused by us rather than by them.
+fn tls(ca: Option<&str>) -> Result<MakeTlsConnector> {
+    let mut build = TlsConnector::builder();
+    if let Some(path) = ca {
+        let pem = std::fs::read(path)?;
+        let cert = Certificate::from_pem(&pem).map_err(|e| Error::Rule(format!("that certificate can't be read: {e}")))?;
+        build.add_root_certificate(cert);
+    }
+    let made = build.build().map_err(|e| Error::Rule(format!("TLS could not be set up: {e}")))?;
+    Ok(MakeTlsConnector::new(made))
 }
 
 fn lease_of(r: &Row) -> Lease {

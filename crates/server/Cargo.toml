@@ -11,3 +11,5 @@ postgres = { version = "0.19", features = ["with-uuid-1", "with-chrono-0_4", "wi
 uuid = { version = "1", features = ["v7", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+postgres-native-tls = "0.5.3"
+native-tls = "0.2.18"

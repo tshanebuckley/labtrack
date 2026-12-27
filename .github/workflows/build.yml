@@ -51,7 +51,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
         env:
-          LABTRACK_PG: ${{ runner.os == 'Linux' && 'host=/var/run/postgresql user=runner dbname=labtrack_test' || '' }}
+          LABTRACK_PG: ${{ runner.os == 'Linux' && 'host=/var/run/postgresql user=runner dbname=labtrack_test sslmode=disable' || '' }}
       - name: Build
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         run: cargo build --release --locked

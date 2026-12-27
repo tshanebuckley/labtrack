@@ -210,3 +210,16 @@ fn the_connection_is_encrypted_unless_it_was_told_not_to_be() {
     let wanted = !base.contains("sslmode=disable");
     assert_eq!(sb.encrypted().unwrap(), wanted, "asked for TLS: {wanted}");
 }
+
+/// A pooler that works a transaction at a time gives it whichever connection is free, so anything
+/// the connection was told at sign-in may be gone. Writing has to work anyway, because the hosted
+/// pooled endpoints are exactly that, and a lab will reach for one the day it has six laptops.
+#[test]
+fn writing_works_even_when_the_connection_has_forgotten_which_computer_it_is() {
+    let Some(mut sb) = open_as("sb", "bench-1") else { return };
+    let track = Uuid::now_v7();
+    sb.take(track, soon()).unwrap();
+    sb.run("SELECT set_config('labtrack.computer', '', false)").unwrap();
+    sb.append(&[entry(track, "sb")]).expect("the transaction says which computer it is");
+    assert_eq!(sb.events(track).unwrap().len(), 1);
+}

@@ -220,6 +220,12 @@ impl Server {
     /// computer. The lease is part of the statement, so the database refuses rather than labtrack.
     pub fn append(&mut self, events: &[Event]) -> Result<()> {
         let mut tx = self.db.transaction().map_err(bad)?;
+        // Said again inside the transaction, and only for it. A pooler that hands out a connection
+        // per transaction rather than per session — which is what the hosted pooled endpoints are —
+        // may give this transaction a connection that never heard of us, and the lease trigger
+        // would then refuse a write the person is perfectly entitled to make.
+        let computer = self.computer.clone();
+        tx.query("SELECT set_config('labtrack.computer', $1, true)", &[&computer]).map_err(bad)?;
         for e in events {
             let body = serde_json::to_value(e)?;
             let n = tx

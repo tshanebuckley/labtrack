@@ -188,6 +188,21 @@ it.
 `labtrack_core::lease` holds the lease itself and the quiet times, which the app needs whichever
 backend is underneath.
 
+### Connections
+
+A `Server` is one connection, opened once and used until it is dropped. There is no pool, no retry
+and no reconnection, and the app does not open one at all yet, so nothing about connections is
+settled; what follows is what the next piece has to deal with rather than what it does now.
+
+- **A laptop sleeps.** The connection goes with it, and a dropped connection is also a lease that
+  stops being renewed. Noticing and opening a new one is the main thing missing.
+- **The calls block.** The app draws on one thread, so a query on it would stop the window. The
+  connection belongs on a thread of its own with the answers handed back.
+- **Pooling, if it ever comes.** A write says which computer it is inside its own transaction, so
+  it survives a pooler that works a transaction at a time — which is what the hosted pooled
+  endpoints are. It would be easy to lose that by moving the setting back to the connection, so
+  there is a test that empties the session's own copy before writing.
+
 The tests want a server: they run when `LABTRACK_PG` names one, and skip without it, which is both
 what Windows and macOS runners do and what a laptop with no server does. Linux CI starts one.
 

@@ -7,17 +7,36 @@ apart can both be right, and the merge settles it afterwards.
 
 A lab that wants one place for its data instead — Postgres on a server everyone reaches — needs
 something the GitHub path does not have: a way to stop two people editing the same experiment at
-the same time, rather than only reconciling it once they have. This is the design for that. Nothing
-here is built yet; it is written down first because it decides how the store is shaped.
+the same time, rather than only reconciling it once they have. This is the design for that, written
+down before the building because it decides how the store is shaped.
 
-## What stays
+## Where the data really is
 
-Local-first stays. A Postgres backend is an option a lab turns on, not a replacement: labtrack has
-to keep working on a laptop with no server, because a tissue culture room is not always on the
-network, and because losing the server should not stop the bench.
+**When labtrack can reach the server, the server is the data.** Entries are written there, and that
+is what everyone reads. Local mode is not a second opinion; it is what happens when the network is
+down, which in a tissue culture room it will be.
 
-So Postgres is a second backend behind the same model, not a different model. Entries stay
-append-only, ids stay UUIDv7, and a graph is still rebuilt by replaying its entries.
+The laptop keeps a SQLite copy written through: every entry written to the server is written to the
+local file as well, so the copy is always as current as the last thing that happened. What it keeps
+a copy of is **what that laptop has leased** — at least that, and it may hold more.
+
+That gives a rule worth saying out loud, because it will surprise somebody otherwise:
+
+> You can work offline on the experiments you had checked out when the network went. Anything else
+> is readable only as far as the laptop happens to have a copy, and cannot be added to.
+
+Checking something out is therefore also how you say "I am taking this to the hood with me".
+
+### Not CRDTs
+
+This is batch work — a person spends an afternoon on a plate, then writes it up — not many hands on
+one document in the same second. Conflict-free replicated types would buy simultaneous editing that
+nobody here is asking for, at the cost of a data model that is hard to reason about and hard to
+explain to the person whose lysate went missing. Leases plus the merge already in labtrack are the
+right size for the problem.
+
+The merge stays underneath for the case leases cannot cover: a laptop that went offline holding a
+lease, and a server that lapsed it meanwhile.
 
 ## What is checked out
 
@@ -30,16 +49,38 @@ A lease says who holds a graph, from when, and until when. While it is held:
 - everybody else sees it, in full, read-only;
 - the holder can let it go, and it also lapses on its own.
 
-A lease renews while the holder is working, so it does not lapse under someone mid-experiment. It
-lapses after a quiet period, so a laptop closed on Friday does not hold a graph all weekend.
+### How long a lease lasts
+
+A lease renews while its holder is working, so the question is only how long it survives being left
+alone — long enough that counting a plate by eye does not lose it, short enough that a laptop shut
+on Friday does not hold an experiment all weekend.
+
+The time belongs to the step being worked on, because the steps differ: taking a lysate is minutes,
+reading a 96-well plate into a qPCR run is an afternoon. So it is configurable per step, with
+defaults that suit the bench:
+
+| Step | Untouched for | Why |
+| --- | --- | --- |
+| (anything not named) | 30 min | Long enough to be interrupted, short enough to free a graph. |
+| imaging | 4 h | A microscope session is one long sitting. |
+| plaque assay | 3 h | Counting by eye across a 24-well plate, twice. |
+| qPCR run, BCA plate | 2 h | Importing a plate, checking it, naming what each well is. |
+| slide, coverslip, oct block | 2 h | Sectioning and staining run long and are hard to leave. |
+
+These are starting values, meant to be changed: they live in the configuration, per step, and a lab
+that finds them wrong should move them rather than work around them.
 
 ### What happens when it lapses with work in hand
 
-The work is kept and reconciled, not thrown away. Entries written while the lease was alive are
-already the holder's; entries written after it lapsed are reconciled on return with the same Keep
-mine / Keep theirs the GitHub path uses. This is the honest position: labtrack allows working
-offline, so a lease can reduce conflicts but can never guarantee exclusivity, and the merge has to
-stay as the backstop. A design that pretended otherwise would lose somebody's afternoon.
+The work is kept and reconciled, not thrown away. The merge that labtrack already has settles it
+with Keep mine or Keep theirs. This is the honest position: a laptop can be offline and still
+writing, so a lease lowers how often two people collide but cannot promise they never will.
+
+### Taking a lease from someone
+
+A **server administrator** can, and nobody else. A lease held by a laptop that is offline and still
+being written to is exactly the case where taking it will cost somebody a merge, so it is a decision
+for a person who can ring the holder, not a button for whoever wants the experiment next.
 
 ## Granularity: why a lease does not lock the samples
 
@@ -96,12 +137,16 @@ The lease is new in either backend. It has no meaning on a laptop with one user,
 the store rather than in the event log: a lease is not something that happened to an experiment, it
 is who is holding it now, and it should not be replayed for ever after.
 
-## Open, and worth settling before building
+## The module pins
 
-1. How long a lease lasts untouched, and whether a person can take one that has lapsed while its
-   holder is offline and still working.
-2. Whether a lab wants both backends at once — a laptop that syncs to Postgres when it can reach it
-   — or whether turning the server on means the server is the only copy.
-3. Whether the server should also hold the module pins, so everyone runs the same analyses, or
-   whether that stays per-computer as it is now.
-4. Who may take a lease away from someone else, which is a question about the lab, not the software.
+An instance carries its own module pins — which analyses, at which commits — so a graph started on
+the laptop and a graph started on the server agree about what a qPCR calculation is. The pins are
+part of the instance rather than of the computer, which is what makes two people's results
+comparable without anyone checking.
+
+## Still to settle while building
+
+1. What the server does with a lease whose holder has been unreachable for days: lapse it quietly,
+   or keep it and let an administrator decide.
+2. Whether a laptop may hold a copy of graphs it has not leased, for reading on a train, and how
+   much it should keep by default.

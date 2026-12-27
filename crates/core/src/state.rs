@@ -86,6 +86,9 @@ pub struct Node {
     pub by: String,
     pub passage: Option<u32>,
     pub fields: Record,
+    /// What was measured from it later, against its step's `data` fields. Empty until recorded,
+    /// which is the usual state: a step is made long before its data comes back.
+    pub data: Record,
     pub detail: String,
     pub fixes: bool,
     /// Where it is, as text and in parts.
@@ -422,7 +425,7 @@ impl Track {
             | Action::Noted { targets } => of(targets),
             Action::Counted { target, .. } => vec![target.node],
             Action::Stored { nodes, .. } => nodes.clone(),
-            Action::Analysed { node, .. } => vec![*node],
+            Action::Analysed { node, .. } | Action::Recorded { node, .. } => vec![*node],
             Action::Planned { step, .. } => self.concerned(step),
             Action::Completed | Action::Reopened | Action::Done { .. } | Action::Retemplated { .. } => {
                 self.nodes.iter().filter(|n| n.from.is_empty()).map(|n| n.id).collect()
@@ -484,6 +487,7 @@ impl Track {
             label: new.label.clone(),
             from: new.from.clone(),
             inputs: new.inputs.clone(),
+            data: Record::default(),
             planned,
             created: e.when(),
             by: e.by.clone(),
@@ -517,6 +521,13 @@ impl Track {
                 if self.node(*node).is_none() {
                     refuse!("what was analysed isn't there");
                 }
+            }
+            Action::Recorded { node, fields, .. } => {
+                let Some(n) = self.nodes.iter_mut().find(|n| n.id == *node) else { refuse!("what was recorded isn't there") };
+                if n.planned {
+                    refuse!("{} hasn't been made yet, so there is nothing to measure", n.code);
+                }
+                n.data = fields.clone();
             }
             Action::Done { fields, detail, inputs } => {
                 let Some(n) = self.nodes.first_mut().filter(|n| n.planned) else { refuse!("it was done already") };

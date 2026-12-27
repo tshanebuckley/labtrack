@@ -148,7 +148,12 @@ pub struct Sample {
     pub stain: Option<String>,
     /// Parts of it that are stained apart (a slide's left, middle, right).
     pub regions: Vec<String>,
+    /// What is known when it is made.
     pub fields: Vec<Field>,
+    /// What is measured from it afterwards, which is empty until there is something to record.
+    /// A step whose data never comes back separately (an image is looked at, not measured) leaves
+    /// this out, and then the step has an initial phase only, as every step did before.
+    pub data: Vec<Field>,
     pub order: i64,
 }
 fn yes() -> bool {
@@ -609,17 +614,17 @@ mod tests {
         Library::prepare(tmp.path()).unwrap();
         let steps = |lib: &Library, v| lib.template("culture", v).unwrap().samples().map(|s| s.id.clone()).collect::<Vec<_>>();
         let lib = Library::load(tmp.path());
-        assert_eq!((lib.versions("culture"), lib.track("culture").unwrap().version), (vec![1, 2, 3], 3));
+        assert_eq!((lib.versions("culture"), lib.track("culture").unwrap().version), (vec![1, 2, 3, 4], 4));
         assert!(!steps(&lib, 1).contains(&"cdna".into()) && steps(&lib, 2).contains(&"cdna".into()));
         // The lab's own: a new version with a step written out in it, and a changed step under its old number.
         std::fs::write(
-            tmp.path().join("graphs/culture@4.yaml"),
-            "id: culture\nversion: 4\nname: Cell culture\nabout: [cell_line]\nsteps:\n  - rna_lysate@1\n  - id: dna\n    name: DNA\n    prefix: DN\n    from: [vessel]\n    fields: [{key: kit, label: Kit}]\n",
+            tmp.path().join("graphs/culture@5.yaml"),
+            "id: culture\nversion: 5\nname: Cell culture\nabout: [cell_line]\nsteps:\n  - rna_lysate@1\n  - id: dna\n    name: DNA\n    prefix: DN\n    from: [vessel]\n    fields: [{key: kit, label: Kit}]\n",
         )
         .unwrap();
         let mut new = Library::load(tmp.path());
         assert_eq!(new.problems, Vec::<String>::new());
-        assert_eq!(steps(&new, 4), ["rna_lysate", "dna"]);
+        assert_eq!(steps(&new, 5), ["rna_lysate", "dna"]);
         let kept = serde_json::to_string(lib.template("culture", 1).unwrap()).unwrap();
         let mut kept: TrackKind = serde_json::from_str(&kept).unwrap();
         new.adopt(vec![kept.clone()]);

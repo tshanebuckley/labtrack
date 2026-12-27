@@ -431,7 +431,8 @@ impl Shell {
                 cx.notify();
             })
         });
-        let has_fields = self.lib.versions_of(&s.kind).iter().any(|v| !v.fields.is_empty());
+        // Either phase makes a step worth searching by field: a reading is as much a field as a volume.
+        let has_fields = self.lib.versions_of(&s.kind).iter().any(|v| !v.fields.is_empty() || !v.data.is_empty());
         let saved: Vec<Button> = query::saved(&self.store)
             .into_iter()
             .enumerate()

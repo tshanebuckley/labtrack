@@ -159,6 +159,19 @@ pub enum Action {
         node: Uuid,
         analysis: Box<crate::analysis::Analysis>,
     },
+    /// What was measured from a sample, against the `data` fields of its step. Recording it again
+    /// replaces what was there, which is how a reading is corrected; the earlier entry stays in the
+    /// log, as every entry does.
+    Recorded {
+        node: Uuid,
+        fields: Record,
+        /// The same values written out with their labels and units, settled when it is recorded,
+        /// because the log is read without the library that would give them those names. Defaulted,
+        /// as every field added to an entry must be: entries are replayed for the life of the graph,
+        /// and one written before this field existed has to go on being readable.
+        #[serde(default)]
+        detail: String,
+    },
     /// New vessels or samples from old ones: passage, thawing, fixing, embedding, sectioning, lysing.
     Derived {
         nodes: Vec<NewNode>,

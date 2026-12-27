@@ -168,6 +168,11 @@ impl Shell {
         if !n.planned && targets.len() == 1 && t.spot(&targets[0]).is_some_and(|s| s.count.is_some()) {
             actions = actions.child(act("do-count", "Count again", open, |_| Ask::Count));
         }
+        // Only for a step that measures something: the rest have an initial phase and nothing else.
+        if !n.planned && targets.len() == 1 && sample.is_some_and(|s| !s.data.is_empty()) {
+            let label = if n.data.is_empty() { "Record readings" } else { "Edit readings" };
+            actions = actions.child(act("do-record", label, open, |_| Ask::Record));
+        }
         if sample.is_none_or(|s| s.stored) && !n.planned {
             actions = actions.child(act("do-store", "Store", n.active(), |_| Ask::Store));
         }
@@ -292,6 +297,15 @@ impl Shell {
             ))
             .when_some(t.completed, |d, w| d.child(faint(cx).child(format!("This study was completed on {w}. Reopen it to record more."))))
             .children(line("Details", n.detail.clone()))
+            // The step's own data fields give these their labels and units; an unmeasured sample shows no row.
+            .children(line(
+                "Readings",
+                self.lib
+                    .sample_version(&n.kind, n.version)
+                    .filter(|s| !s.data.is_empty())
+                    .map(|s| labtrack_core::condition::render_fields(&s.data, &n.data, &self.lib))
+                    .unwrap_or_default(),
+            ))
             .children(line("Study", if run { t.name.clone() } else { String::new() }))
             .children(line("Of", t.about.values().map(|a| a.text.clone()).collect::<Vec<_>>().join(", ")))
             .when(!parents.is_empty(), |d| {

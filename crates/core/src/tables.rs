@@ -7,7 +7,7 @@
 //!
 //! What is planned is in them too, marked `planned`.
 
-use crate::condition::{FieldKind, text};
+use crate::condition::{Field, FieldKind, text};
 use crate::event::Class;
 use crate::library::{Sample, TrackKind};
 use crate::state::{Node, Track};
@@ -46,6 +46,9 @@ const TABLES: &str = "
     CREATE INDEX inputs_source ON inputs (source);
 ";
 /// The columns of `nodes` that a step's view has before its own fields.
+/// What a measured field's column is prefixed with, so the two phases cannot collide.
+const DATA: &str = "data_";
+
 const COMMON: [&str; 21] = [
     "id",
     "graph",
@@ -77,38 +80,50 @@ fn table(s: &Sample) -> String {
     format!("step_{}_v{}", s.id, s.version.max(1))
 }
 
-/// A step's columns: name and SQL type. A number has its unit in a column of its own.
+/// What a step's field is called in SQL. A step's two phases can use the same key for different
+/// things, so what is measured is prefixed and the initial phase keeps the plain name it always had.
+fn column_name(f: &Field, prefix: &str) -> String {
+    match COMMON.iter().any(|c| c.eq_ignore_ascii_case(&f.key)) {
+        true => format!("{prefix}field_{}", f.key),
+        false => format!("{prefix}{}", f.key),
+    }
+}
+
+/// A step's columns: name and SQL type, for both phases. A number has its unit in a column of its own.
 fn columns(s: &Sample) -> Vec<(String, &'static str)> {
     let mut out: Vec<(String, &str)> = vec![];
-    for f in &s.fields {
-        let taken = COMMON.iter().any(|c| c.eq_ignore_ascii_case(&f.key));
-        let key = if taken { format!("field_{}", f.key) } else { f.key.clone() };
-        let mut add = |name: String, kind| {
-            if !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
-                out.push((name, kind));
+    for (fields, prefix) in [(&s.fields, ""), (&s.data, DATA)] {
+        for f in fields {
+            let key = column_name(f, prefix);
+            let mut add = |name: String, kind| {
+                if !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
+                    out.push((name, kind));
+                }
+            };
+            add(key.clone(), if f.kind == FieldKind::Number { "REAL" } else { "TEXT" });
+            if !f.units.is_empty() {
+                add(format!("{key}_unit"), "TEXT");
             }
-        };
-        add(key.clone(), if f.kind == FieldKind::Number { "REAL" } else { "TEXT" });
-        if !f.units.is_empty() {
-            add(format!("{key}_unit"), "TEXT");
         }
     }
     out
 }
 
 fn values(s: &Sample, n: &Node) -> Vec<Sql> {
-    let word = |key: &str| Some(text(&n.fields, key)).filter(|v| !v.is_empty()).map_or(Sql::Null, |v| Sql::Text(v.into()));
     let mut by_name: BTreeMap<String, Sql> = BTreeMap::new();
-    for f in &s.fields {
-        let key = if COMMON.iter().any(|c| c.eq_ignore_ascii_case(&f.key)) { format!("field_{}", f.key) } else { f.key.clone() };
-        let value = match f.kind {
-            FieldKind::Number => text(&n.fields, &f.key).parse::<f64>().map_or(Sql::Null, Sql::Real),
-            FieldKind::Items => n.fields.get(&f.key).map_or(Sql::Null, |v| Sql::Text(v.to_string())),
-            _ => word(&f.key),
-        };
-        by_name.entry(key.clone()).or_insert(value);
-        if !f.units.is_empty() {
-            by_name.entry(format!("{key}_unit")).or_insert(word(&f.unit_key()));
+    for (fields, prefix, rec) in [(&s.fields, "", &n.fields), (&s.data, DATA, &n.data)] {
+        let word = |key: &str| Some(text(rec, key)).filter(|v| !v.is_empty()).map_or(Sql::Null, |v| Sql::Text(v.into()));
+        for f in fields {
+            let key = column_name(f, prefix);
+            let value = match f.kind {
+                FieldKind::Number => text(rec, &f.key).parse::<f64>().map_or(Sql::Null, Sql::Real),
+                FieldKind::Items => rec.get(&f.key).map_or(Sql::Null, |v| Sql::Text(v.to_string())),
+                _ => word(&f.key),
+            };
+            by_name.entry(key.clone()).or_insert(value);
+            if !f.units.is_empty() {
+                by_name.entry(format!("{key}_unit")).or_insert(word(&f.unit_key()));
+            }
         }
     }
     columns(s).into_iter().map(|(c, _)| by_name.remove(&c).unwrap_or(Sql::Null)).collect()

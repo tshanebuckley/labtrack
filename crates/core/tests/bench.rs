@@ -722,3 +722,57 @@ fn shared(t: &Track, n: &Node, lib: &Library) -> Value {
     let body: String = text.lines().filter(|l| !l.starts_with('#')).collect();
     serde_json::from_str::<Value>(&body).unwrap()["items"][0].clone()
 }
+
+/// What a sample is made from and what is later measured from it are two phases of the same step,
+/// kept apart: recording a reading leaves the making alone, and a step that measures nothing says so.
+#[test]
+fn a_step_keeps_what_was_measured_apart_from_how_it_was_made() {
+    let (_tmp, mut s, lib) = open();
+    let (t, plate) = culture(&mut s, &lib, "A1-A3", "");
+    let source = Target::well(plate, "A1");
+    let lysate = Take {
+        sample: "rna_lysate".into(),
+        from: vec![source.clone()],
+        fields: rec(json!({"buffer": "TRIzol", "volume": "500", "volume_unit": "µL"})),
+        place: put("FRZ-1", "B1"),
+        ..Default::default()
+    };
+    let rl = take(&mut s, &lib, t, on(5), lysate).unwrap()[0];
+
+    // nothing is measured yet, and the making is already there
+    let before = s.track(t).unwrap().node(rl).unwrap().clone();
+    assert!(before.data.is_empty(), "a lysate starts with no reading: {:?}", before.data);
+    assert!(!before.fields.is_empty(), "how it was made is recorded when it is made");
+
+    let read = rec(json!({"concentration": "420", "concentration_unit": "ng/µL", "a260_280": "2.01", "read_on": "NanoDrop One"}));
+    make::record(&mut s, &lib, t, on(2), rl, read.clone()).unwrap();
+    let after = s.track(t).unwrap().node(rl).unwrap().clone();
+    assert_eq!(after.data, read, "the reading is kept as its data");
+    assert_eq!(after.fields, before.fields, "recording a reading does not touch how it was made");
+
+    // read again: the later reading stands, and both entries are in the log
+    let again = rec(json!({"concentration": "395", "concentration_unit": "ng/µL", "a260_280": "1.98"}));
+    make::record(&mut s, &lib, t, on(1), rl, again.clone()).unwrap();
+    assert_eq!(s.track(t).unwrap().node(rl).unwrap().data, again, "the last reading is the one that stands");
+    let said = s.track(t).unwrap().events.iter().filter(|e| matches!(e.action, Action::Recorded { .. })).count();
+    assert_eq!(said, 2, "both readings stay in the log");
+
+    // a step that measures nothing refuses, rather than keeping a record nothing reads
+    let pl =
+        Take { sample: "protein_lysate".into(), from: vec![Target::well(plate, "A2")], place: put("FRZ-1", "B2"), ..Default::default() };
+    let pl = take(&mut s, &lib, t, on(5), pl).unwrap()[0];
+    let e = make::record(&mut s, &lib, t, on(1), pl, read).unwrap_err().to_string();
+    assert!(e.contains("no data of its own"), "{e}");
+}
+
+/// Entries are replayed for the life of a graph, so a field added to one later has to be optional.
+/// `detail` was added to a reading after the first were written, and those still have to read.
+#[test]
+fn a_reading_written_before_detail_existed_still_reads() {
+    let id = Uuid::now_v7();
+    let without = format!(r#"{{"action":"recorded","node":"{id}","fields":{{"concentration":"420"}}}}"#);
+    let action: Action = serde_json::from_str(&without).expect("an older reading still reads");
+    let Action::Recorded { node, fields, detail } = action else { panic!("not a reading") };
+    assert_eq!((node, detail.as_str()), (id, ""), "it reads, with nothing written out");
+    assert_eq!(fields.get("concentration").and_then(Value::as_str), Some("420"), "the values are still there");
+}

@@ -52,6 +52,8 @@ pub enum Ask {
     RunDone,
     /// Move the graph to another version of its template.
     Retemplate(u32),
+    /// What was measured from the selected sample, against its step's data fields.
+    Record,
 }
 
 /// A sample that can go into a run.
@@ -118,6 +120,9 @@ enum What {
     },
     Apply {
         condition: String,
+        form: Entity<RecordForm>,
+    },
+    Record {
         form: Entity<RecordForm>,
     },
     Take {
@@ -368,6 +373,7 @@ impl Shell {
             Ask::Take(_) => ("Take a sample", "Record"),
             Ask::Withdraw(_) => ("Withdraw a condition", "Withdraw"),
             Ask::Count => ("Count again", "Record the count"),
+            Ask::Record => ("Readings", "Record"),
             Ask::Store => ("Where it is stored", "Record"),
             Ask::Discard => ("Discard", "Discard"),
             Ask::Note => ("Add a note", "Add the note"),
@@ -507,6 +513,13 @@ impl Shell {
                 }
             }
             Ask::Withdraw(id) => What::Withdraw(id),
+            Ask::Record => {
+                let Some((_, n)) = self.selected() else { return };
+                let fields = lib.sample_version(&n.kind, n.version).map(|s| s.data.clone()).unwrap_or_default();
+                // Filled with what is already there: a reading is usually corrected, not started again.
+                let record = n.data.clone();
+                What::Record { form: RecordForm::filled(fields, &record, lib.clone(), window, cx) }
+            }
             Ask::Count => What::Count(text_input("", "", window, cx)),
             Ask::Store => What::Store(PlaceInputs::new(place_now.as_ref(), window, cx)),
             Ask::Complete => What::Complete { discard: false, growing },
@@ -727,6 +740,14 @@ impl Sheet {
                 make::apply(store, &lib, track, entry, condition, record, targets)?;
                 let how = if mode == Mode::Planned { "planned for" } else { "applied to" };
                 format!("{} {how} {}", lib.condition(condition).map_or("", |c| &c.name), self.about)
+            }
+            What::Record { form } => {
+                let record = form.read(cx).record(cx);
+                let Some(node) = targets.first().map(|x| x.node) else {
+                    return Err(Error::Rule("Choose the sample the readings are for".into()));
+                };
+                make::record(store, &lib, track, entry, node, record)?;
+                format!("Readings recorded for {}", self.about)
             }
             What::Take { sample, form, count, copies, label, pooled, last, .. } => {
                 let form = Take {
@@ -1390,6 +1411,7 @@ impl Render for Sheet {
                     .child(faint(cx).child(format!("Then it can have: {}.", new.unwrap_or_default().join(", "))))
             }
             What::Withdraw(_) => div().child("It ends at the time below; how long it was applied is kept."),
+            What::Record { form } => div().flex().flex_col().gap_4().child(form.clone()),
             What::Count(count) => div().child(labelled("Number of organoids there now *", Input::new(count).id("counted"), cx).w(px(220.))),
             What::Store(place) => self.place(place, true, cx),
             What::Complete { growing, discard } => div()

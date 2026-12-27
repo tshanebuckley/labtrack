@@ -212,6 +212,13 @@ pub fn says(t: &Track, e: &crate::event::Event) -> String {
             let code = t.node(*node).map_or("?", |n| n.code.as_str());
             format!("{code}: {}", crate::analysis::in_short(analysis))
         }
+        Action::Recorded { node, detail, .. } => {
+            let code = t.node(*node).map_or("?", |n| n.code.as_str());
+            match detail.is_empty() {
+                true => format!("{code}: measured, with nothing filled in"),
+                false => format!("{code}: {detail}"),
+            }
+        }
         Action::Completed => "Study completed".into(),
         Action::Reopened => "Study reopened".into(),
         Action::Stored { nodes, location, .. } => {

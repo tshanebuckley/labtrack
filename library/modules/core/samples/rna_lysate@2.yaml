@@ -1,0 +1,37 @@
+# 2: what the spectrophotometer says about it, once it has been read, as the step's data phase.
+# Version 1 is kept: a lysate recorded under it is not wrong, it simply has nowhere to put a reading.
+id: rna_lysate
+version: 2
+name: RNA lysate
+prefix: RL
+form: tube
+takes: count
+pool: true
+from: [vessel]
+fields:
+  - key: buffer
+    label: Lysis reagent
+    type: dropdown
+    allowCustom: true
+    options: [TRIzol, Buffer RLT]
+  - key: volume
+    label: Volume
+    type: number
+    units: [µL, mL]
+data:
+  - key: concentration
+    label: Concentration
+    type: number
+    units: [ng/µL]
+  - key: a260_280
+    label: A260/280
+    type: number
+  - key: a260_230
+    label: A260/230
+    type: number
+  - key: read_on
+    label: Read on
+    type: text
+description: RNA lysate for RT-qPCR or sequencing.
+frozen: true
+order: 5

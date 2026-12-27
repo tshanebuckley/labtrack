@@ -257,6 +257,24 @@ pub fn run_done(store: &mut Store, lib: &Library, track: Uuid, entry: Entry, fie
     store.record(Entry { mode: Mode::Done, ..entry }.draft(track, Action::Done { fields, detail, inputs }))
 }
 
+/// What was measured from a sample, against the `data` fields of its step. The step says what can be
+/// recorded; a step that measures nothing refuses, rather than quietly keeping a record nothing reads.
+pub fn record(store: &mut Store, lib: &Library, track: Uuid, entry: Entry, node: Uuid, fields: Record) -> Result<Uuid> {
+    let t = known(store, track)?;
+    let Some(n) = t.node(node) else { refuse!("that sample isn't in this graph") };
+    if n.planned {
+        refuse!("{} hasn't been made yet, so there is nothing to measure", n.code);
+    }
+    let (kind, version, name) = (n.kind.clone(), n.version, n.kind_name.clone());
+    let Some(s) = lib.sample_version(&kind, version) else { refuse!("{name} isn't in the library") };
+    if s.data.is_empty() {
+        refuse!("nothing is measured from {}: its step has no data of its own", s.name);
+    }
+    check_fields(&s.data, &fields, lib)?;
+    let detail = render_fields(&s.data, &fields, lib);
+    store.record(entry.draft(track, Action::Recorded { node, fields, detail }))
+}
+
 /// Samples of other graphs, checked: of a kind that can go in, and there (or at least planned, for a plan).
 fn links(store: &Store, kinds: &[String], inputs: &[(Uuid, Uuid)], planned: bool) -> Result<Vec<Link>> {
     if inputs.is_empty() {

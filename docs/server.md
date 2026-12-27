@@ -144,6 +144,36 @@ the laptop and a graph started on the server agree about what a qPCR calculation
 part of the instance rather than of the computer, which is what makes two people's results
 comparable without anyone checking.
 
+## What is built
+
+`crates/server` is the backend itself, against a real PostgreSQL:
+
+- the tables above, built by migrations that several labtracks starting at once can run safely,
+  since the lab opens its laptops within a minute of each other every morning;
+- taking, renewing, giving back and taking over a lease, with the renewal keeping the checkout it
+  already had rather than starting a new one;
+- writing entries, which only goes in while the graph is checked out to that person on that
+  computer, and reading them back to replay;
+- the pins a graph was started with.
+
+The refusal is the database's, not labtrack's. A trigger on `events` checks the lease against who
+the connection says is writing, so a labtrack that forgot to ask, a script, or somebody at a psql
+prompt all meet the same answer. There is a test that goes around the Rust entirely and writes
+straight at the table to prove it.
+
+`labtrack_core::lease` holds the lease itself and the quiet times, which the app needs whichever
+backend is underneath.
+
+The tests want a server: they run when `LABTRACK_PG` names one, and skip without it, which is both
+what Windows and macOS runners do and what a laptop with no server does. Linux CI starts one.
+
+### Not built yet
+
+- The write-through: `Store` still writes only to SQLite. Making its seventeen methods a trait, with
+  today's SQLite as one implementation and the server beside it, is the next piece.
+- Anything in the app: no screen shows who holds a graph, and nothing renews a lease while a person
+  is working. The quiet times are therefore defaults nobody can yet change from the settings screen.
+
 ## Still to settle while building
 
 1. What the server does with a lease whose holder has been unreachable for days: lapse it quietly,

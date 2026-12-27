@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/plugin-api", "crates/core", "crates/app"]
+members = ["crates/plugin-api", "crates/core", "crates/server", "crates/app"]
 exclude = ["vendor", "plugins"]
 default-members = ["crates/app"]
 

@@ -353,3 +353,53 @@ fn the_store_can_say_who_holds_a_graph() {
     assert_eq!((held.holder.as_str(), held.computer.as_str()), ("sb", "bench-1"));
     assert!(held.live(store.now().fixed_offset()), "and it has not lapsed already");
 }
+
+/// The second person in a lab can use the tables the first person built.
+///
+/// PostgreSQL gives a table to whoever created it and to nobody else, so without this the second
+/// labtrack in a lab meets "permission denied for table events" and no explanation. This is the
+/// whole thing as a lab meets it: a database owned by the lab's group, two people in that group,
+/// one of them opens labtrack first and builds the tables, then the other goes to work.
+#[test]
+fn the_tables_belong_to_the_lab_not_to_whoever_opened_it_first() {
+    let Some(base) = base() else { return };
+    let Some(mut boss) = open_as("sb", "setting-up") else { return };
+    if !boss.one::<bool>("SELECT usesuper FROM pg_user WHERE usename = current_user").unwrap() {
+        return; // Making a database needs a superuser, which a lab's own people are not.
+    }
+    for sql in [
+        "DROP DATABASE IF EXISTS labtrack_sharing",
+        "DROP ROLE IF EXISTS lab_two",
+        "DROP ROLE IF EXISTS lab_one",
+        "DROP ROLE IF EXISTS a_whole_lab",
+        "CREATE ROLE a_whole_lab NOLOGIN",
+        "CREATE ROLE lab_one LOGIN IN ROLE a_whole_lab",
+        "CREATE ROLE lab_two LOGIN IN ROLE a_whole_lab",
+        "CREATE DATABASE labtrack_sharing OWNER a_whole_lab",
+    ] {
+        boss.outside_a_transaction(sql).unwrap_or_else(|e| panic!("setting up the lab: {sql}: {e}"));
+    }
+    let theirs = |who: &str| {
+        let url = as_user(&base, who);
+        url.split_whitespace()
+            .map(|bit| if bit.starts_with("dbname=") { "dbname=labtrack_sharing".to_string() } else { bit.to_string() })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+
+    let first = Server::open(&theirs("lab_one"), "bench-1").map(|_| ());
+    let second = Server::open(&theirs("lab_two"), "bench-2");
+    let read = second.and_then(|mut s| s.one::<i64>("SELECT count(*) FROM events"));
+
+    // Tidy up before asserting, so a failure does not leave roles behind for the next run.
+    for sql in [
+        "DROP DATABASE IF EXISTS labtrack_sharing",
+        "DROP ROLE IF EXISTS lab_two",
+        "DROP ROLE IF EXISTS lab_one",
+        "DROP ROLE IF EXISTS a_whole_lab",
+    ] {
+        let _ = boss.outside_a_transaction(sql);
+    }
+    first.expect("the first person in the lab can open a database the lab owns");
+    assert_eq!(read.expect("the second person can read the events the first person's labtrack built"), 0);
+}

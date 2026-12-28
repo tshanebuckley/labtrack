@@ -113,6 +113,38 @@ impl Oops {
     }
 }
 
+/// Let everyone the database belongs to use what was just built.
+///
+/// Whoever opens labtrack first builds the tables and owns them, and in PostgreSQL that means
+/// nobody else can read a row of them. The second person in a lab would meet "permission denied
+/// for table events" and have no idea why, so the tables are handed to whoever owns the database
+/// — the lab's own role, which each person is a member of. Signing in stays personal, which is
+/// what the lease depends on; only the right to use the tables is shared.
+fn share_with_the_lab(tx: &mut postgres::Transaction<'_>) -> Result<()> {
+    let owner: String =
+        tx.query_one("SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database()", &[]).map_err(bad)?.get(0);
+    let me: String = tx.query_one("SELECT current_user::text", &[]).map_err(bad)?.get(0);
+    if owner == me {
+        return Ok(());
+    }
+    // Only whoever built the tables may give them away, and everyone else connects to tables that
+    // are already shared, so there is nothing for them to do and no error worth raising.
+    let mine: bool = tx
+        .query_one("SELECT coalesce((SELECT tableowner = current_user FROM pg_tables WHERE tablename = 'events'), false)", &[])
+        .map_err(bad)?
+        .get(0);
+    if !mine {
+        return Ok(());
+    }
+    // The owner's name comes from the catalogue, not from anything anybody typed.
+    let owner = owner.replace('"', "\"\"");
+    for what in ["TABLES", "SEQUENCES"] {
+        tx.batch_execute(&format!("GRANT ALL ON ALL {what} IN SCHEMA public TO \"{owner}\"")).map_err(bad)?;
+    }
+    tx.batch_execute(&format!("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO \"{owner}\"")).map_err(bad)?;
+    Ok(())
+}
+
 /// Whether this error means the connection itself is gone, rather than the statement being wrong.
 ///
 /// A connection that was cut does not always say so straight away: the server sends a last word
@@ -201,14 +233,16 @@ impl Server {
         tx.query("SELECT pg_advisory_xact_lock($1)", &[&LOCK]).map_err(bad)?;
         tx.batch_execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)").map_err(bad)?;
         let at: i32 = tx.query_opt("SELECT version FROM schema_version", &[]).map_err(bad)?.map_or(0, |r| r.get(0));
-        if at as usize >= MIGRATIONS.len() {
-            return Ok(());
+        if (at as usize) < MIGRATIONS.len() {
+            for step in MIGRATIONS.iter().skip(at as usize) {
+                tx.batch_execute(step).map_err(bad)?;
+            }
+            tx.execute("DELETE FROM schema_version", &[]).map_err(bad)?;
+            tx.execute("INSERT INTO schema_version (version) VALUES ($1)", &[&(MIGRATIONS.len() as i32)]).map_err(bad)?;
         }
-        for step in MIGRATIONS.iter().skip(at as usize) {
-            tx.batch_execute(step).map_err(bad)?;
-        }
-        tx.execute("DELETE FROM schema_version", &[]).map_err(bad)?;
-        tx.execute("INSERT INTO schema_version (version) VALUES ($1)", &[&(MIGRATIONS.len() as i32)]).map_err(bad)?;
+        // Every time, not only when something was built: a lab that already had a schema before
+        // this existed would otherwise never share it, and its second person would stay locked out.
+        share_with_the_lab(&mut tx)?;
         tx.commit().map_err(bad)?;
         Ok(())
     }
@@ -335,6 +369,17 @@ impl Server {
 
     /// A statement straight to the server, for a person looking after it. Not a way around the
     /// lease: the triggers on `events` hold whatever is run here.
+    /// One value from one row, for the small questions: who am I, what time is it there.
+    pub fn one<T: for<'a> postgres::types::FromSql<'a>>(&mut self, sql: &str) -> Result<T> {
+        Ok(self.with(|db| db.query_one(sql, &[]))?.get(0))
+    }
+
+    /// Run something PostgreSQL refuses to do inside a transaction, such as making a database.
+    pub fn outside_a_transaction(&mut self, sql: &str) -> Result<()> {
+        let sql = sql.to_string();
+        self.with(move |db| db.batch_execute(sql.as_str()))
+    }
+
     pub fn run(&mut self, sql: &str) -> Result<u64> {
         let computer = self.computer.clone();
         let sql = sql.to_string();

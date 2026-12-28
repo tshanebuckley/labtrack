@@ -115,6 +115,38 @@ impl Oops {
     }
 }
 
+/// Build as whoever the database belongs to, for the length of this transaction only.
+///
+/// PostgreSQL gives an object to whoever created it, so without this the first person to open a
+/// new version of labtrack would own whatever that version's migration added, and nobody else in
+/// the lab could read it. Setting the lab up puts the tables in the lab's name; this is what keeps
+/// them there every time afterwards. Checked by wiping a lab's schema and letting an ordinary
+/// member rebuild it: without this the tables come back in that member's name.
+///
+/// `SET LOCAL`, deliberately: it lapses when this transaction ends, so the session goes back to
+/// being the person who signed in. Everything the lease rests on is `current_user`, and a role
+/// left switched would quietly make every member of the lab look like the lab itself.
+///
+/// Where it cannot be done — whoever connected is not a member of the owning role, or may not act
+/// as it — the work goes on as them, and `share_with_the_lab` below is what keeps such a lab
+/// working.
+fn become_the_lab(tx: &mut postgres::Transaction<'_>) -> Result<()> {
+    let owner: String =
+        tx.query_one("SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database()", &[]).map_err(bad)?.get(0);
+    let me: String = tx.query_one("SELECT current_user::text", &[]).map_err(bad)?.get(0);
+    if owner == me {
+        return Ok(());
+    }
+    // Under a savepoint, because a refusal would otherwise abort the whole transaction, and there
+    // is nothing wrong with a lab whose people are not members of the role that owns it.
+    tx.batch_execute("SAVEPOINT becoming_the_lab").map_err(bad)?;
+    let sql: String = tx.query_one("SELECT format('SET LOCAL ROLE %I', $1::text)", &[&owner]).map_err(bad)?.get(0);
+    match tx.batch_execute(&sql) {
+        Ok(()) => tx.batch_execute("RELEASE SAVEPOINT becoming_the_lab").map_err(bad),
+        Err(_) => tx.batch_execute("ROLLBACK TO SAVEPOINT becoming_the_lab").map_err(bad),
+    }
+}
+
 /// Let everyone the database belongs to use what was just built.
 ///
 /// Whoever opens labtrack first builds the tables and owns them, and in PostgreSQL that means
@@ -211,28 +243,10 @@ impl Server {
     /// Who the holder is comes from the role signed in as, not from an argument: a lease is only
     /// worth anything if the person holding it cannot be claimed by somebody else.
     pub fn open(url: &str, computer: &str) -> Result<Self> {
-        Self::open_building_as(url, computer, None)
-    }
-
-    /// Open, building the tables as another role if one is given.
-    ///
-    /// Setting a lab up passes the lab's own role, so that the tables belong to the lab rather
-    /// than to whoever happened to run it. The role is dropped again immediately: everything
-    /// afterwards, the lease above all, rests on signing in as oneself.
-    pub fn open_building_as(url: &str, computer: &str, build_as: Option<&str>) -> Result<Self> {
         let mut db = connect(url)?;
         let holder: String = db.query_one("SELECT current_user::text", &[]).map_err(bad)?.get(0);
         let mut server = Self { db, url: url.into(), holder, computer: computer.into() };
-        if let Some(role) = build_as {
-            let sql: String = server.db.query_one("SELECT format('SET ROLE %I', $1::text)", &[&role]).map_err(bad)?.get(0);
-            server.db.batch_execute(&sql).map_err(bad)?;
-        }
-        let out = server.migrate();
-        if build_as.is_some() {
-            server.db.batch_execute("RESET ROLE").map_err(bad)?;
-            server.holder = server.db.query_one("SELECT current_user::text", &[]).map_err(bad)?.get(0);
-        }
-        out?;
+        server.migrate()?;
         Ok(server)
     }
 
@@ -260,6 +274,7 @@ impl Server {
         // by several at the same time: one transaction, under a lock the others wait on.
         let mut tx = self.db.transaction().map_err(bad)?;
         tx.query("SELECT pg_advisory_xact_lock($1)", &[&LOCK]).map_err(bad)?;
+        become_the_lab(&mut tx)?;
         tx.batch_execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)").map_err(bad)?;
         let at: i32 = tx.query_opt("SELECT version FROM schema_version", &[]).map_err(bad)?.map_or(0, |r| r.get(0));
         if (at as usize) < MIGRATIONS.len() {
@@ -442,6 +457,26 @@ impl Server {
 /// libpq takes `sslrootcert` in the URL; postgres::Config does not know it and refuses the lot, so
 /// it is taken out here and used to build the connector instead.
 pub(crate) fn split_root_cert(url: &str) -> (String, Option<String>) {
+    // A URI keeps its options in a query string, and the Rust client refuses the whole connection
+    // with "unknown option `sslrootcert`" rather than ignoring it, so both shapes are handled here.
+    // libpq takes it in either, and a lab that was given a certificate should not have to know
+    // which shape labtrack happens to prefer.
+    if url.starts_with("postgres://") || url.starts_with("postgresql://") {
+        let Some((before, query)) = url.split_once('?') else { return (url.to_string(), None) };
+        let mut kept: Vec<&str> = vec![];
+        let mut ca = None;
+        for part in query.split('&') {
+            match part.strip_prefix("sslrootcert=") {
+                Some(path) => ca = Some(undo_percent(path)),
+                None => kept.push(part),
+            }
+        }
+        let out = match kept.is_empty() {
+            true => before.to_string(),
+            false => format!("{before}?{}", kept.join("&")),
+        };
+        return (out, ca);
+    }
     let mut kept: Vec<&str> = vec![];
     let mut ca = None;
     for part in url.split_whitespace() {
@@ -451,6 +486,29 @@ pub(crate) fn split_root_cert(url: &str) -> (String, Option<String>) {
         }
     }
     (kept.join(" "), ca)
+}
+
+/// Enough of percent-decoding for a file path in a query string: a path with a space in it arrives
+/// as %20, and opening a file called "my%20certs" would be a poor error to puzzle over.
+fn undo_percent(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.chars();
+    while let Some(c) = rest.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        let pair: String = rest.clone().take(2).collect();
+        match u8::from_str_radix(&pair, 16) {
+            Ok(byte) if pair.len() == 2 => {
+                out.push(byte as char);
+                rest.next();
+                rest.next();
+            }
+            _ => out.push('%'),
+        }
+    }
+    out
 }
 
 /// TLS, trusting the machine's own roots, and the database's certificate as well when one is named.

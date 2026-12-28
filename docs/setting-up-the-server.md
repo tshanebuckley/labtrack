@@ -151,6 +151,28 @@ Times are stored in UTC throughout. Each laptop shows them in its own time zone 
 time from the server, so a laptop with a wrong clock shows the right times rather than spreading
 them.
 
+## About Encrypted, which is stricter here than you may expect
+
+When Encrypted is on, labtrack checks the server's certificate **and** that the name on it is the
+name it connected to. `psql` at `sslmode=require` checks neither — it encrypts and asks no
+questions — so labtrack will refuse connections that `psql` makes happily. Three consequences,
+each of which has been tested against a real server rather than reasoned about:
+
+- **On a managed provider, there is nothing to do.** The certificate is signed by a public
+  authority the machine already trusts, so leave Certificate empty. Verified both ways: with the
+  authority in the machine's store it connects with no file named, and with it removed the
+  handshake is refused.
+- **On your own server with a self-signed certificate, you must give labtrack the certificate**,
+  even though `psql` connects without it and will tell you the server is fine. Put its path in
+  Certificate, or `sslrootcert=` in the connection.
+- **Connect by the name on the certificate, not by an address.** A server whose certificate says
+  `lab-db.example.ac.uk` is refused at `10.0.0.5`, where `psql` with the same certificate gets in.
+  The error is a TLS handshake failure and does not say that the name is the problem, so it is
+  worth knowing in advance.
+
+None of this applies with Encrypted off, which is the right setting only when the database is on
+the same machine or reached over a socket.
+
 ## A word on backups
 
 labtrack's event log is append-only, so a backup is worth more than it usually is: restoring one

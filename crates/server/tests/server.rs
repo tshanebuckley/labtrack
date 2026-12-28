@@ -465,3 +465,67 @@ fn a_lab_can_be_set_up_and_people_added_and_taken_out() {
     gone.unwrap().expect("and can be taken out again");
     assert_eq!(still_there, Some(false), "the role is gone");
 }
+
+/// A later version's migration still leaves the lab owning its tables.
+///
+/// The first person to open a new labtrack is the one whose connection runs that version's
+/// migration, and PostgreSQL gives what it creates to whoever created it. Without care that person
+/// becomes the owner of whatever the new version added and nobody else in the lab can read it —
+/// which is the very thing setting up as the lab was meant to prevent, returning by the back door.
+/// Proven the only way that means anything: wipe a lab's schema and let an ordinary member, who is
+/// nobody special, open labtrack and build it again.
+#[test]
+fn a_migration_run_by_an_ordinary_member_still_belongs_to_the_lab() {
+    let Some(base) = base() else { return };
+    let Some(mut boss) = open_as("sb", "setting-up") else { return };
+    if !boss.one::<bool>("SELECT usesuper FROM pg_user WHERE usename = current_user").unwrap() {
+        return;
+    }
+    let tidy = [
+        "DROP DATABASE IF EXISTS labtrack_later_test",
+        "DROP ROLE IF EXISTS kim",
+        "DROP ROLE IF EXISTS a_later_lab",
+        "DROP ROLE IF EXISTS a_later_admin",
+    ];
+    for sql in tidy {
+        let _ = boss.outside_a_transaction(sql);
+    }
+    boss.outside_a_transaction("CREATE ROLE a_later_admin LOGIN CREATEDB CREATEROLE").unwrap();
+    let as_admin = as_user(&base, "a_later_admin");
+
+    let out = admin::set_up(&as_admin, "a_later_lab", "labtrack_later_test").and_then(|made| {
+        admin::add_user(&as_admin, "kim", &made.lab, &admin::a_password())?;
+        Ok(made)
+    });
+    let answers = out.as_ref().ok().map(|_| {
+        let inside = admin::with_database(&as_admin, "labtrack_later_test");
+        // Wipe it, as the lab, so that opening labtrack has the whole migration to run again.
+        let mut as_lab = Server::open(&inside, "wiping").unwrap();
+        as_lab
+            .outside_a_transaction(
+                "SET ROLE a_later_lab;
+                 DROP TABLE IF EXISTS events, leases, meta, pins, templates, schema_version CASCADE;
+                 DROP FUNCTION IF EXISTS events_keep, events_leased CASCADE;",
+            )
+            .unwrap();
+        drop(as_lab);
+
+        // Kim is an ordinary member of the lab, and it is Kim's labtrack that rebuilds it.
+        let mut kim = Server::open(&admin::with_database(&as_user(&base, "kim"), "labtrack_later_test"), "bench-1")
+            .expect("an ordinary member can open a lab whose tables are not built yet");
+        let owners: String = kim.one("SELECT string_agg(DISTINCT tableowner, ',') FROM pg_tables WHERE schemaname = 'public'").unwrap();
+        // And having built them, Kim is still Kim: the lease is worth nothing if a member can be
+        // mistaken for the role the whole lab shares.
+        let who: String = kim.one("SELECT current_user::text").unwrap();
+        (owners, who, kim.holder.clone())
+    });
+
+    for sql in tidy {
+        let _ = boss.outside_a_transaction(sql);
+    }
+    out.expect("the lab can be set up");
+    let (owners, who, holder) = answers.expect("the lab can be looked at");
+    assert_eq!(owners, "a_later_lab", "a member rebuilt the tables and they still belong to the lab");
+    assert_eq!(who, "kim", "and that member is still themselves afterwards, not the lab");
+    assert_eq!(holder, "kim", "which is who labtrack thinks is holding things");
+}

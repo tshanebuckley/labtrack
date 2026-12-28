@@ -61,7 +61,7 @@ pub fn set_up(url: &str, lab: &str, database: &str) -> Result<SetUp> {
     }
 
     // Now into the database itself to build the tables, as the lab.
-    Server::open_building_as(&with_database(url, &database), "set-up", Some(&lab))?;
+    Server::open(&with_database(url, &database), "set-up")?;
 
     Ok(SetUp { lab, database, lab_was_there, database_was_there, as_whom })
 }
@@ -172,12 +172,14 @@ pub fn can_back_up(url: &str) -> Result<(u32, u32)> {
 /// is: restoring one loses only what happened since, and nothing was overwritten in place.
 pub fn back_up(url: &str, to: &std::path::Path) -> Result<u64> {
     can_back_up(url)?;
-    let (url, _) = crate::split_root_cert(url);
+    // The whole connection, sslrootcert included. labtrack strips that option for itself because
+    // the Rust client will not take it, but pg_dump is libpq and libpq invented it: handing it on
+    // is the difference between a verified backup and one that cannot connect at all.
     let out = std::process::Command::new("pg_dump")
         .args(["--format=custom", "--no-owner", "--file"])
         .arg(to)
         .arg("--dbname")
-        .arg(&url)
+        .arg(url)
         .output()
         .map_err(|e| Error::Rule(format!("pg_dump would not run: {e}")))?;
     if !out.status.success() {
@@ -298,5 +300,29 @@ mod tests {
         let (one, two) = (a_password(), a_password());
         assert_ne!(one, two);
         assert!(one.chars().filter(char::is_ascii_alphanumeric).count() >= 32, "{one}");
+    }
+}
+
+#[cfg(test)]
+mod certificates {
+    #[test]
+    fn a_certificate_is_taken_out_of_either_shape_of_connection() {
+        use crate::split_root_cert;
+        // The keyword form, which labtrack's settings screen builds.
+        let (url, ca) = split_root_cert("host=db user=sb sslrootcert=/etc/ca.pem sslmode=require");
+        assert_eq!((url.as_str(), ca.as_deref()), ("host=db user=sb sslmode=require", Some("/etc/ca.pem")));
+        // The URI form, which a managed provider hands out. The client refuses the whole
+        // connection over an option it does not know, so leaving it in is not an option.
+        let (url, ca) = split_root_cert("postgres://sb@db/labtrack?sslmode=require&sslrootcert=/etc/ca.pem");
+        assert_eq!((url.as_str(), ca.as_deref()), ("postgres://sb@db/labtrack?sslmode=require", Some("/etc/ca.pem")));
+        // Nothing else in the query string.
+        let (url, ca) = split_root_cert("postgresql://sb@db/labtrack?sslrootcert=/etc/ca.pem");
+        assert_eq!((url.as_str(), ca.as_deref()), ("postgresql://sb@db/labtrack", Some("/etc/ca.pem")));
+        // A path with a space in it, which arrives encoded.
+        let (_, ca) = split_root_cert("postgres://sb@db/x?sslrootcert=/home/sb/my%20certs/ca.pem");
+        assert_eq!(ca.as_deref(), Some("/home/sb/my certs/ca.pem"));
+        // And a connection that mentions no certificate is handed back untouched.
+        let (url, ca) = split_root_cert("postgres://sb@db/labtrack?sslmode=require");
+        assert_eq!((url.as_str(), ca), ("postgres://sb@db/labtrack?sslmode=require", None));
     }
 }

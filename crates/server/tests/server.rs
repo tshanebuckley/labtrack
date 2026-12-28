@@ -2,7 +2,7 @@
 //! so a laptop with no server still gets a green build.
 
 use chrono::{Duration, Utc};
-use labtrack_core::event::{Action, Event, moment};
+use labtrack_core::event::{Action, Event};
 use labtrack_core::library::Library;
 use labtrack_core::make::{self, Entry, NewVessel, Start};
 use labtrack_core::store::Store;
@@ -283,7 +283,8 @@ fn a_store_writes_through_to_the_server_and_keeps_nothing_owed() {
     let about = [("cell_line".to_string(), json!({"value": "H9"}).as_object().unwrap().clone())].into();
     let flask = NewVessel { vessel: "flask_t75".into(), count: Some(1), ..Default::default() };
     let start = Start { kind: "culture".into(), name: "Written through".into(), day: None, about, vessels: vec![flask] };
-    let at = Entry { at: moment(chrono::Local::now().date_naive(), "09:00").unwrap(), by: "SB".into(), ..Default::default() };
+    // Now, not a time of day: a fixed one is in the future wherever the clock has not reached it.
+    let at = Entry { at: chrono::Local::now().fixed_offset(), by: "SB".into(), ..Default::default() };
 
     // Starting it checks it out, because there was nothing to check out before.
     let made = make::start(&mut store, &lib, at.clone(), start).unwrap();

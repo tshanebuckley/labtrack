@@ -546,7 +546,6 @@ mod tests {
 #[cfg(test)]
 mod handing_over {
     use super::*;
-    use crate::event::moment;
     use crate::library::Library;
     use crate::make::{self, Entry, NewVessel, Start};
     use std::sync::{Arc, Mutex};
@@ -594,7 +593,9 @@ mod handing_over {
         (tmp, store, Library::built_in(), stand)
     }
     fn entry() -> Entry {
-        Entry { at: moment(chrono::Local::now().date_naive(), "09:00").unwrap(), by: "SB".into(), ..Default::default() }
+        // Now, not a time of day: a fixed one is in the future wherever the clock has not reached it,
+        // and the store rightly refuses entries from the future.
+        Entry { at: chrono::Local::now().fixed_offset(), by: "SB".into(), ..Default::default() }
     }
     fn a_graph(s: &mut Store, lib: &Library) -> Uuid {
         let about = [("cell_line".to_string(), serde_json::json!({"value": "H9"}).as_object().unwrap().clone())].into();

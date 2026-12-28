@@ -239,7 +239,12 @@ fn a_connection_that_went_away_is_opened_again() {
     sb.take(track, soon()).unwrap();
     sb.append(&[entry(track, "sb")]).unwrap();
 
-    adm.run("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'sb'").unwrap();
+    // This connection and no other. Killing everything signed in as sb, which is what this did
+    // at first, also kills the connections of every other test signed in as sb: harmless while
+    // two tests run at once, and a reliable failure on a machine with enough cores to run six.
+    let this_one: i32 = sb.one("SELECT pg_backend_pid()").unwrap();
+    let killed: bool = adm.one(&format!("SELECT pg_terminate_backend({this_one})")).unwrap();
+    assert!(killed, "the connection has to actually be killed, or the rest of this proves nothing");
 
     // Nothing about the lid being shut should reach the person who opens it.
     assert_eq!(sb.events(track).unwrap().len(), 1, "reading opened another connection");

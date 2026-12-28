@@ -59,6 +59,12 @@ history.
 On macOS the binary lives inside the application, so an administrator types
 `/Applications/labtrack.app/Contents/MacOS/labtrack server set-up …`.
 
+It is safe to run more than once, and safe to run against a database that already exists: a
+database somebody made by hand — in a provider's console, say — belongs to them, and set-up hands
+it to the lab, because otherwise every table built in it would be theirs and the lab would work for
+one person only. It reports who the tables really belong to, read back from the database, rather
+than who they were meant to belong to.
+
 ### What it does, for anyone who would rather read it first
 
 ```sql

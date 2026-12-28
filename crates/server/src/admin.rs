@@ -19,6 +19,11 @@ pub struct SetUp {
     pub database: String,
     pub lab_was_there: bool,
     pub database_was_there: bool,
+    /// Whether a database that already existed had to be handed to the lab.
+    pub database_handed_over: bool,
+    /// Who owns the tables, read back from the database rather than assumed. Saying they belong to
+    /// the lab when they do not is worse than saying nothing: it is the one thing being checked.
+    pub tables_belong_to: String,
     /// Who the administrator turned out to be, for telling them what they just did and as what.
     pub as_whom: String,
 }
@@ -60,10 +65,29 @@ pub fn set_up(url: &str, lab: &str, database: &str) -> Result<SetUp> {
         run(&mut db, "CREATE DATABASE %I OWNER %I", &[&database, &lab])?;
     }
 
-    // Now into the database itself to build the tables, as the lab.
-    Server::open(&with_database(url, &database), "set-up")?;
+    // A database that was made by hand — in a provider's console, say — belongs to whoever made it,
+    // and then every table built in it would belong to them too and nobody else in the lab could
+    // read a row. Quietly building a lab only its administrator can use is the worst of the
+    // options, so it is put right here, or said plainly.
+    let owner: String =
+        db.query_one("SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = $1", &[&database]).map_err(bad)?.get(0);
+    let database_handed_over = owner != lab;
+    if database_handed_over {
+        run(&mut db, "ALTER DATABASE %I OWNER TO %I", &[&database, &lab]).map_err(|e| {
+            Error::Rule(format!(
+                "{database} belongs to {owner}, and it has to belong to {lab} or only {owner} could use it. \
+                 Handing it over was refused ({e}). An administrator can do it with: \
+                 ALTER DATABASE {database} OWNER TO {lab}"
+            ))
+        })?;
+    }
 
-    Ok(SetUp { lab, database, lab_was_there, database_was_there, as_whom })
+    // Now into the database itself to build the tables, which happens as whoever owns it.
+    let mut inside = Server::open(&with_database(url, &database), "set-up")?;
+    let tables_belong_to: String =
+        inside.one("SELECT coalesce((SELECT tableowner FROM pg_tables WHERE tablename = 'events'), '?')").unwrap_or_else(|_| "?".into());
+
+    Ok(SetUp { lab, database, lab_was_there, database_was_there, database_handed_over, tables_belong_to, as_whom })
 }
 
 /// Add somebody to the lab. The password is the caller's to generate or ask for.

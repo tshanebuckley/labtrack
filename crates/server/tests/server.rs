@@ -529,3 +529,38 @@ fn a_migration_run_by_an_ordinary_member_still_belongs_to_the_lab() {
     assert_eq!(who, "kim", "and that member is still themselves afterwards, not the lab");
     assert_eq!(holder, "kim", "which is who labtrack thinks is holding things");
 }
+
+/// A database somebody made by hand first still ends up belonging to the lab.
+///
+/// An administrator who has already made `labtrack` in a provider's console owns it, and every
+/// table built in it would then be theirs, leaving a lab that only its administrator can use. The
+/// first version of this said "the tables belong to the lab" while they belonged to the
+/// administrator, which is the kind of reassuring output that costs somebody an afternoon.
+#[test]
+fn a_database_made_by_hand_is_handed_to_the_lab() {
+    let Some(base) = base() else { return };
+    let Some(mut boss) = open_as("sb", "setting-up") else { return };
+    if !boss.one::<bool>("SELECT usesuper FROM pg_user WHERE usename = current_user").unwrap() {
+        return;
+    }
+    let tidy = ["DROP DATABASE IF EXISTS labtrack_byhand_test", "DROP ROLE IF EXISTS a_byhand_lab", "DROP ROLE IF EXISTS a_byhand_admin"];
+    for sql in tidy {
+        let _ = boss.outside_a_transaction(sql);
+    }
+    boss.outside_a_transaction("CREATE ROLE a_byhand_admin LOGIN CREATEDB CREATEROLE").unwrap();
+    let as_admin = as_user(&base, "a_byhand_admin");
+
+    // It exists already and belongs to the administrator, as it would had they made it in a
+    // provider's console. Made here by the superuser, so that the test's own connections are not
+    // part of what is being checked.
+    boss.outside_a_transaction("CREATE DATABASE labtrack_byhand_test OWNER a_byhand_admin").unwrap();
+    let out = admin::set_up(&as_admin, "a_byhand_lab", "labtrack_byhand_test");
+
+    for sql in tidy {
+        let _ = boss.outside_a_transaction(sql);
+    }
+    let made = out.expect("setting up on a database that already exists");
+    assert!(made.database_was_there, "it was there before set-up ran");
+    assert!(made.database_handed_over, "and it had to be handed to the lab");
+    assert_eq!(made.tables_belong_to, "a_byhand_lab", "so the tables belong to the lab, not the administrator");
+}

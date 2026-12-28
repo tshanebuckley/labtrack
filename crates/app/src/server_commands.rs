@@ -93,8 +93,13 @@ fn setting_up(url: &str, lab: &str, database: &str) -> i32 {
             println!("Set up, as {}.", made.as_whom);
             println!();
             println!("  {:<22} {}", "the lab's role", said(&made.lab, made.lab_was_there));
-            println!("  {:<22} {}", "its database", said(&made.database, made.database_was_there));
-            println!("  {:<22} built, and they belong to {}", "the tables", made.lab);
+            let how = match (made.database_was_there, made.database_handed_over) {
+                (true, true) => format!("{} (was already there, and is now the lab's)", made.database),
+                (true, false) => format!("{} (was already there)", made.database),
+                _ => format!("{} (made)", made.database),
+            };
+            println!("  {:<22} {how}", "its database");
+            println!("  {:<22} built, and they belong to {}", "the tables", made.tables_belong_to);
             println!();
             println!("Nobody can sign in yet. Add each person, which prints a password to hand them:");
             println!();

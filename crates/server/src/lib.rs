@@ -275,7 +275,14 @@ impl Server {
         let mut tx = self.db.transaction().map_err(bad)?;
         tx.query("SELECT pg_advisory_xact_lock($1)", &[&LOCK]).map_err(bad)?;
         become_the_lab(&mut tx)?;
-        tx.batch_execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)").map_err(bad)?;
+        // Asked of the catalogue, which needs no rights at all, rather than by trying to create it:
+        // CREATE TABLE IF NOT EXISTS wants the right to create in the schema even when the table is
+        // already there, so opening a database that was built long ago would fail with "permission
+        // denied for schema public" for anybody who may only read it.
+        let built: bool = tx.query_one("SELECT to_regclass('schema_version') IS NOT NULL", &[]).map_err(bad)?.get(0);
+        if !built {
+            tx.batch_execute("CREATE TABLE schema_version (version INTEGER NOT NULL)").map_err(bad)?;
+        }
         let at: i32 = tx.query_opt("SELECT version FROM schema_version", &[]).map_err(bad)?.map_or(0, |r| r.get(0));
         if (at as usize) < MIGRATIONS.len() {
             for step in MIGRATIONS.iter().skip(at as usize) {

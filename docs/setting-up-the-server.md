@@ -47,6 +47,12 @@ As an administrator, connected to the server:
 -- The lab itself. Nobody logs in as this; it exists to own things.
 CREATE ROLE a_whole_lab NOLOGIN;
 
+-- Without this the next line fails with "must be able to SET ROLE a_whole_lab".
+-- PostgreSQL 16 makes whoever creates a role its administrator but does not let them
+-- act as it, and handing a database to a role means acting as it. A superuser does not
+-- need this line; a managed provider's administrator role is not a superuser, so it does.
+GRANT a_whole_lab TO CURRENT_USER;
+
 -- The database, owned by the lab rather than by a person who may leave.
 CREATE DATABASE labtrack OWNER a_whole_lab;
 
@@ -61,6 +67,23 @@ That builds the tables and shares them with `a_whole_lab`. Everyone else connect
 finds a database ready for them.
 
 To add someone later, the `CREATE ROLE … IN ROLE a_whole_lab` line is the whole of it.
+
+### On Neon
+
+The free plan does this fine. Work in the Neon console's SQL editor as `neondb_owner`, which has
+the CREATEDB and CREATEROLE rights the script needs and is not a superuser, which is why the
+`GRANT` line above is not optional there. Then in labtrack's settings:
+
+- **Host** the project's host, and prefer the one **without** `-pooler` in it.
+- **Database** `labtrack`, **User** that person's role, **Port** 5432.
+- **Encrypted** on, **Certificate** left empty: Neon's certificate is signed by a public authority,
+  which labtrack already trusts. Tested both ways — with the authority in the machine's store it
+  connects with no file named, and without it the handshake is refused, so a made-up certificate
+  still gets nowhere.
+
+Compute sleeps after about five minutes of quiet, so the first action after a break waits a moment
+while it wakes. Watch the compute-hours if the lab leaves labtrack open all day; moving to the
+paid tier is a billing change, not a migration.
 
 ### If a lab already has a schema from an older labtrack
 

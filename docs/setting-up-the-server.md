@@ -56,8 +56,8 @@ The connection can be a `postgres://` URI, as a managed provider gives it, or th
 Putting it in `LABTRACK_PG` instead of passing `--url` keeps the password out of the shell's
 history.
 
-On macOS the binary lives inside the application, so an administrator types
-`/Applications/labtrack.app/Contents/MacOS/labtrack server set-up …`.
+The download is a plain binary on every platform — nothing is bundled or installed — so an
+administrator runs it from wherever they put it: `./labtrack server set-up …`.
 
 It is safe to run more than once, and safe to run against a database that already exists: a
 database somebody made by hand — in a provider's console, say — belongs to them, and set-up hands

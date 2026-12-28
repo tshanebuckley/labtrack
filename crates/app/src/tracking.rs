@@ -422,6 +422,17 @@ impl Shell {
         let id = t.id;
         let newer = self.lib.track(&t.kind).map(|k| k.version).filter(|v| *v > t.template && t.completed.is_none());
         let lost = t.plans.iter().filter(|p| p.problem.is_some()).count();
+        // Who has it, so a person sees it before they are refused rather than after.
+        let mine = crate::settings::computer_name(&self.store);
+        let now = self.store.now().fixed_offset();
+        let held = self.holder.clone().filter(|l| l.track == t.id && l.live(now)).map(|l| {
+            let until = l.until.with_timezone(&chrono::Local).format("%H:%M");
+            let (words, colour) = match l.computer == mine {
+                true => (format!("Yours until {until}"), cx.theme().muted_foreground),
+                false => (format!("{} has this until {until}", l.holder), rgb(0x9B1C1C).into()),
+            };
+            div().text_sm().min_w_0().truncate().text_color(colour).child(words)
+        });
         div()
             .size_full()
             .flex()
@@ -439,7 +450,17 @@ impl Shell {
                             .flex()
                             .items_center()
                             .gap_3()
-                            .child(div().flex_1().min_w_0().text_xl().font_semibold().child(t.name.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap_3()
+                                    // The name keeps its room; it is what the person came to read.
+                                    .child(div().flex_none().text_xl().font_semibold().child(t.name.clone()))
+                                    .children(held),
+                            )
                             .when(!self.opened.is_empty(), |d| {
                                 d.child(Button::new("close-groups").small().ghost().label("Close groups").on_click(cx.listener(
                                     |this, _, _, cx| {

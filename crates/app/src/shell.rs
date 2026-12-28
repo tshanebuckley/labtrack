@@ -96,6 +96,9 @@ pub struct Shell {
     pub server_said: String,
     /// The graph last held open, and when, so it is not asked for again every time this draws.
     held: Option<(Uuid, std::time::Instant)>,
+    /// Who holds the graph on screen, as last asked. Worked out while holding it, since drawing
+    /// cannot ask the server.
+    pub holder: Option<labtrack_core::lease::Lease>,
     pub find_sample: Entity<InputState>,
     /// Samples screen: the kind shown (none: all), and whether those used up are.
     pub kind: Option<String>,
@@ -183,6 +186,7 @@ impl Shell {
             server,
             server_said,
             held: None,
+            holder: None,
             find_sample,
             kind: None,
             gone: false,
@@ -389,7 +393,12 @@ impl Shell {
     /// under them. This is drawn through often, so it only speaks every few minutes, and quietly:
     /// a server out of reach is not something to interrupt a person about while they are counting.
     fn keep_holding(&mut self) {
-        let Some(track) = self.track else { return };
+        let Some(track) = self.track else {
+            self.holder = None;
+            return;
+        };
+        // Who has it: the store only asks the server now and then, so this is cheap to call here.
+        self.holder = self.store.held_by(track);
         let fresh = self.held.is_some_and(|(was, when)| was == track && when.elapsed() < std::time::Duration::from_secs(150));
         if fresh {
             return;

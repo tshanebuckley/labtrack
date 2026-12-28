@@ -208,7 +208,35 @@ impl Shell {
                                 0 => None,
                                 n => Some(line("Waiting to go up", format!("{n} entries"))),
                             })
-                            .child(line("This computer", self.computer_name())),
+                            .child(line("This computer", self.computer_name()))
+                            .child(div().pt_2().text_sm().font_weight(FontWeight::MEDIUM).child("How long an experiment stays checked out"))
+                            .child(faint(cx).child(
+                                "After somebody stops working on it. It renews while they are, so this is how long it survives being left alone: long enough that counting a plate by eye does not lose it, short enough that a laptop shut on Friday does not hold it all weekend.",
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_3()
+                                    .items_end()
+                                    .children(self.server.quiet.iter().map(|(step, state)| {
+                                        // A step is a sample for most of them and a graph of its own for a run.
+                                        let name = self
+                                            .lib
+                                            .sample(step)
+                                            .map(|s| s.name.clone())
+                                            .or_else(|| self.lib.track(step).map(|t| t.name.clone()))
+                                            .unwrap_or_else(|| step.clone());
+                                        labelled(name, Input::new(state).id(SharedString::from(format!("quiet-{step}"))), cx).w(px(120.))
+                                    }))
+                                    .child(
+                                        labelled("Anything else", Input::new(&self.server.quiet_otherwise).id("quiet-else"), cx)
+                                            .w(px(120.)),
+                                    )
+                                    .child(Button::new("quiet-keep").small().outline().label("Keep these times").on_click(
+                                        cx.listener(|this, _, _window, cx| this.keep_quiet_times(cx)),
+                                    )),
+                            ),
                     )
                     .child(part("GitHub").child(self.github_settings(cx)))
                     .child(
@@ -478,6 +506,20 @@ impl Shell {
         let _ = self.store.set("server_encrypted", if self.server.encrypted { "yes" } else { "no" });
     }
 
+    /// Keep the times as typed. Minutes, because that is how a person says them.
+    pub fn keep_quiet_times(&mut self, cx: &mut Context<Self>) {
+        let was = self.store.quiet();
+        let now = quiet_from(&self.server, &was, cx);
+        match serde_json::to_string(&now) {
+            Ok(text) => {
+                let _ = self.store.set("quiet", &text);
+                self.server_said = "The times are kept.".into();
+            }
+            Err(e) => self.server_said = e.to_string(),
+        }
+        cx.notify();
+    }
+
     pub fn disconnect_server(&mut self, cx: &mut Context<Self>) {
         self.store.serves(None);
         let _ = self.store.set("server", "");
@@ -510,11 +552,15 @@ pub struct ServerFields {
     pub user: Entity<InputState>,
     pub encrypted: bool,
     pub certificate: Entity<InputState>,
+    /// How long a lease lasts untouched, in minutes, per step and then for anything not named.
+    pub quiet: Vec<(String, Entity<InputState>)>,
+    pub quiet_otherwise: Entity<InputState>,
 }
 
 impl ServerFields {
     pub fn new(store: &labtrack_core::store::Store, window: &mut Window, cx: &mut App) -> Self {
         let got = |key: &str, fallback: &str| store.get(key).filter(|v| !v.is_empty()).unwrap_or_else(|| fallback.into());
+        let quiet = store.quiet();
         Self {
             host: text_input(&got("server_host", ""), "db.example.org", window, cx),
             port: text_input(&got("server_port", "5432"), "5432", window, cx),
@@ -524,6 +570,8 @@ impl ServerFields {
             // reasonable not to be.
             encrypted: store.get("server_encrypted").map(|v| v == "yes").unwrap_or(true),
             certificate: text_input(&got("server_certificate", ""), "the server's certificate, if it has its own", window, cx),
+            quiet: quiet.minutes.iter().map(|(step, m)| (step.clone(), text_input(&m.to_string(), "", window, cx))).collect(),
+            quiet_otherwise: text_input(&quiet.otherwise.to_string(), "", window, cx),
         }
     }
 }
@@ -548,6 +596,19 @@ pub fn address_from(f: &ServerFields, cx: &App) -> String {
         false => parts.push("sslmode=disable".into()),
     }
     parts.join(" ")
+}
+
+/// The times as typed, with anything unreadable left as it was.
+pub fn quiet_from(f: &ServerFields, was: &labtrack_core::lease::Quiet, cx: &App) -> labtrack_core::lease::Quiet {
+    let minutes = |state: &Entity<InputState>, before: u32| state.read(cx).value().trim().parse::<u32>().unwrap_or(before).max(1);
+    labtrack_core::lease::Quiet {
+        minutes: f
+            .quiet
+            .iter()
+            .map(|(step, state)| (step.clone(), minutes(state, was.minutes.get(step).copied().unwrap_or(was.otherwise))))
+            .collect(),
+        otherwise: minutes(&f.quiet_otherwise, was.otherwise),
+    }
 }
 
 /// The address last connected to, if there is one worth trying.

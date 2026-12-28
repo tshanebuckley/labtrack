@@ -271,12 +271,21 @@ step: imaging gets its four hours, a lysate its half hour.
 That last one is said quietly. A server out of reach is not worth interrupting somebody about
 while they are counting.
 
+### Seeing who has it
+
+A graph says above it who holds it: *Yours until 22:27* quietly, or *ld has this until 23:58* in
+red. A person sees it before they are refused rather than after. The server is asked at most every
+half minute, since this is read while the window draws, and only while a graph is open.
+
+The times are set in Settings, a step at a time, named as the lab names them.
+
 ### Not built yet
 
-- Nothing shows who holds a graph, so a person meets the refusal rather than seeing it coming.
-  `Worker` is what the app should hold for that, on its own thread, rather than the `Server` it
-  holds now.
-- The quiet times are read from the store but nothing in the settings screen writes them.
+- The app holds a `Server`, not the `Worker` that exists for the purpose. With writing server-first
+  — which is what was asked for — a `Worker` would not make a write any quicker, since the point of
+  server-first is to wait for it; what it would buy is the asking after a holder and the renewing
+  getting off the drawing thread. Both are throttled to the point where they are hard to notice,
+  which is why this has not been done rather than any difficulty in doing it.
 - Writing waits for the server, which is what was asked for. It is a round trip per entry, so it
   will be felt on a slow connection. The write-ahead log is what makes that safe rather than quick:
   nothing is lost, but nothing is hidden either.

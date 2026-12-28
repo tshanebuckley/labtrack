@@ -28,6 +28,10 @@ pub trait Upstream: Send {
     /// after a save that was cut in half will do exactly that.
     fn append(&mut self, events: &[Event]) -> Sent;
 
+    /// Who is holding a graph now, if anyone. `None` where the server cannot be reached, which is
+    /// not the same as nobody holding it and must not be shown as though it were.
+    fn held_by(&mut self, track: uuid::Uuid) -> Option<crate::lease::Lease>;
+
     /// What time the server makes it, in UTC.
     ///
     /// The clock that matters is the server's, not the one on a laptop that may be minutes out,

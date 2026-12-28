@@ -472,7 +472,8 @@ fn a_graph_is_shared_kept_up_to_date_and_a_clash_decided(cx: &mut TestAppContext
     use labtrack_core::sync;
     let hub = StandIn::new();
     hub.create("lab/data", true, "github_pat_x");
-    let mut b = Bench::open(cx, true);
+    // Tall, because this works the settings screen and the lab's server sits above GitHub there.
+    let mut b = Bench::tall(cx, true);
     let shell = b.shell.clone();
     b.run(|_, cx| {
         shell.update(cx, |s, _| {

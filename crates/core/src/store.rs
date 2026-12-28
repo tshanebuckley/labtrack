@@ -73,6 +73,9 @@ pub struct Store {
     upstream: Option<Box<dyn Upstream>>,
     /// How far this machine's clock is from the server's. Nothing, until a server says otherwise.
     skew: chrono::Duration,
+    /// Who holds which graph, as last asked, and when it was asked. Asking is a trip to the server,
+    /// and this is read while drawing, so it is remembered for a while rather than asked each time.
+    holders: std::collections::HashMap<Uuid, (Option<crate::lease::Lease>, std::time::Instant)>,
 }
 
 /// Tracking graphs as a file: whole histories, to bring into another labtrack or a server.
@@ -133,7 +136,16 @@ impl Store {
                 templates.push(serde_json::from_str(&body?)?);
             }
         }
-        let store = Store { db, path: path.into(), origin, tracks, templates, upstream: None, skew: chrono::Duration::zero() };
+        let store = Store {
+            db,
+            path: path.into(),
+            origin,
+            tracks,
+            templates,
+            upstream: None,
+            skew: chrono::Duration::zero(),
+            holders: Default::default(),
+        };
         tables::bring_up_to_date(&store.db, &store.tracks, &store.templates)?;
         Ok(store)
     }
@@ -414,6 +426,7 @@ impl Store {
     /// record would say so.
     pub fn serves(&mut self, upstream: Option<Box<dyn Upstream>>) {
         self.upstream = upstream;
+        self.holders.clear();
         self.skew = match self.upstream.as_mut().and_then(|up| up.now()) {
             Some(theirs) => theirs - Utc::now(),
             None => chrono::Duration::zero(),
@@ -433,6 +446,23 @@ impl Store {
             Some(Sent::Refused(why)) => refuse!("{why}"),
             _ => Ok(()),
         }
+    }
+
+    /// Who holds a graph, as the server last said. Asked again at most every half minute, because
+    /// this is read while the window is drawing.
+    pub fn held_by(&mut self, track: Uuid) -> Option<crate::lease::Lease> {
+        self.upstream.as_ref()?;
+        let fresh = self.holders.get(&track).is_some_and(|(_, when)| when.elapsed() < std::time::Duration::from_secs(30));
+        if !fresh {
+            let asked = self.upstream.as_mut().and_then(|up| up.held_by(track));
+            self.holders.insert(track, (asked, std::time::Instant::now()));
+        }
+        self.holders.get(&track).and_then(|(who, _)| who.clone())
+    }
+
+    /// Forget who held what, so the next asking is a real one.
+    pub fn forget_holders(&mut self) {
+        self.holders.clear();
     }
 
     /// The time, in UTC, by the lab's clock where there is one.
@@ -631,6 +661,15 @@ mod handing_over {
     impl Upstream for Stand {
         fn now(&mut self) -> Option<chrono::DateTime<Utc>> {
             *self.clock.lock().unwrap()
+        }
+        fn held_by(&mut self, track: Uuid) -> Option<crate::lease::Lease> {
+            self.held.lock().unwrap().map(|until| crate::lease::Lease {
+                track,
+                holder: "SB".into(),
+                computer: "bench-1".into(),
+                taken: until.fixed_offset(),
+                until: until.fixed_offset(),
+            })
         }
         fn hold(&mut self, _track: Uuid, until: chrono::DateTime<Utc>) -> Sent {
             *self.held.lock().unwrap() = Some(until);

@@ -471,6 +471,10 @@ impl labtrack_core::upstream::Upstream for Server {
     /// entry called out of reach is kept and sent again, while one called refused is thrown away.
     /// Keeping a entry nobody wanted costs a retry. Throwing away one that was only delayed costs
     /// somebody their afternoon.
+    fn held_by(&mut self, track: Uuid) -> Option<Lease> {
+        self.lease(track).ok().flatten()
+    }
+
     fn now(&mut self) -> Option<DateTime<Utc>> {
         self.with(|db| db.query_one("SELECT now()", &[])).ok().map(|r| r.get(0))
     }

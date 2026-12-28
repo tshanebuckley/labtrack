@@ -332,3 +332,24 @@ fn working_on_a_graph_holds_it_for_as_long_as_the_step_takes() {
     let held_for = longer - store.now().fixed_offset();
     assert!(held_for.num_minutes() > 200, "imaging holds it for hours, not minutes: {held_for}");
 }
+
+/// What the window shows above a graph: who has it, asked through the store.
+#[test]
+fn the_store_can_say_who_holds_a_graph() {
+    let Some(base) = base() else { return };
+    let Some(_) = open_as("sb", "setting-up") else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&tmp.path().join("lab.db")).unwrap();
+    let lib = Library::built_in();
+    store.serves(Some(Box::new(Server::open(&as_user(&base, "sb"), "bench-1").unwrap())));
+
+    let about = [("cell_line".to_string(), json!({"value": "H9"}).as_object().unwrap().clone())].into();
+    let flask = NewVessel { vessel: "flask_t75".into(), count: Some(1), ..Default::default() };
+    let at = Entry { at: chrono::Local::now().fixed_offset(), by: "SB".into(), ..Default::default() };
+    let start = Start { kind: "culture".into(), name: "Whose".into(), day: None, about, vessels: vec![flask] };
+    let made = make::start(&mut store, &lib, at, start).unwrap();
+
+    let held = store.held_by(made).expect("somebody holds a graph that was just started here");
+    assert_eq!((held.holder.as_str(), held.computer.as_str()), ("sb", "bench-1"));
+    assert!(held.live(store.now().fixed_offset()), "and it has not lapsed already");
+}

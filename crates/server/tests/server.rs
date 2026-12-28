@@ -6,6 +6,7 @@ use labtrack_core::event::{Action, Event};
 use labtrack_core::library::Library;
 use labtrack_core::make::{self, Entry, NewVessel, Start};
 use labtrack_core::store::Store;
+use labtrack_server::admin;
 use labtrack_server::{Server, Worker};
 use serde_json::json;
 use uuid::Uuid;
@@ -371,11 +372,11 @@ fn the_tables_belong_to_the_lab_not_to_whoever_opened_it_first() {
         "DROP DATABASE IF EXISTS labtrack_sharing",
         "DROP ROLE IF EXISTS lab_two",
         "DROP ROLE IF EXISTS lab_one",
-        "DROP ROLE IF EXISTS a_whole_lab",
-        "CREATE ROLE a_whole_lab NOLOGIN",
-        "CREATE ROLE lab_one LOGIN IN ROLE a_whole_lab",
-        "CREATE ROLE lab_two LOGIN IN ROLE a_whole_lab",
-        "CREATE DATABASE labtrack_sharing OWNER a_whole_lab",
+        "DROP ROLE IF EXISTS a_lab_of_its_own",
+        "CREATE ROLE a_lab_of_its_own NOLOGIN",
+        "CREATE ROLE lab_one LOGIN IN ROLE a_lab_of_its_own",
+        "CREATE ROLE lab_two LOGIN IN ROLE a_lab_of_its_own",
+        "CREATE DATABASE labtrack_sharing OWNER a_lab_of_its_own",
     ] {
         boss.outside_a_transaction(sql).unwrap_or_else(|e| panic!("setting up the lab: {sql}: {e}"));
     }
@@ -396,10 +397,66 @@ fn the_tables_belong_to_the_lab_not_to_whoever_opened_it_first() {
         "DROP DATABASE IF EXISTS labtrack_sharing",
         "DROP ROLE IF EXISTS lab_two",
         "DROP ROLE IF EXISTS lab_one",
-        "DROP ROLE IF EXISTS a_whole_lab",
+        "DROP ROLE IF EXISTS a_lab_of_its_own",
     ] {
         let _ = boss.outside_a_transaction(sql);
     }
     first.expect("the first person in the lab can open a database the lab owns");
     assert_eq!(read.expect("the second person can read the events the first person's labtrack built"), 0);
+}
+
+/// The whole of setting a lab up, from nothing, as an administrator who is not a superuser.
+///
+/// This is what `labtrack server set-up` does, and the point of it is the ownership: no person
+/// owns the lab's tables, so the day the person who set it up leaves is an ordinary day.
+#[test]
+fn a_lab_can_be_set_up_and_people_added_and_taken_out() {
+    let Some(base) = base() else { return };
+    let Some(mut boss) = open_as("sb", "setting-up") else { return };
+    if !boss.one::<bool>("SELECT usesuper FROM pg_user WHERE usename = current_user").unwrap() {
+        return; // Making a database needs a superuser, which a lab's own people are not.
+    }
+    // An administrator shaped like a managed provider's: may make databases and roles, is not a
+    // superuser. Setting up as a superuser hides a missing GRANT that every real lab would meet.
+    let tidy = [
+        "DROP DATABASE IF EXISTS labtrack_setup_test",
+        "DROP ROLE IF EXISTS pat",
+        "DROP ROLE IF EXISTS a_test_lab",
+        "DROP ROLE IF EXISTS an_admin",
+    ];
+    for sql in tidy {
+        let _ = boss.outside_a_transaction(sql);
+    }
+    boss.outside_a_transaction("CREATE ROLE an_admin LOGIN CREATEDB CREATEROLE").unwrap();
+
+    let as_admin = as_user(&base, "an_admin");
+    let made = admin::set_up(&as_admin, "a_test_lab", "labtrack_setup_test");
+    let out = made.and_then(|made| {
+        admin::add_user(&as_admin, "pat", &made.lab, &admin::a_password())?;
+        Ok(made)
+    });
+
+    // What a lab actually depends on, read back as the administrator.
+    let answers = out.as_ref().ok().map(|_| {
+        let inside = admin::with_database(&as_admin, "labtrack_setup_test");
+        let mut inside = Server::open(&inside, "checking").expect("the new database can be opened");
+        let owners: String = inside.one("SELECT string_agg(DISTINCT tableowner, ',') FROM pg_tables WHERE schemaname = 'public'").unwrap();
+        let can: bool = inside.one("SELECT has_table_privilege('pat', 'events', 'INSERT')").unwrap();
+        (owners, can)
+    });
+
+    let gone = out.as_ref().ok().map(|made| admin::remove_user(&as_admin, "pat", &made.lab, &made.database, false));
+    let still_there: Option<bool> =
+        gone.as_ref().map(|_| boss.one::<bool>("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pat')").unwrap());
+
+    for sql in tidy {
+        let _ = boss.outside_a_transaction(sql);
+    }
+
+    out.expect("a lab can be set up by an administrator who is not a superuser");
+    let (owners, can) = answers.expect("the lab's tables can be looked at");
+    assert_eq!(owners, "a_test_lab", "every table belongs to the lab and none to a person");
+    assert!(can, "somebody added to the lab may write entries");
+    gone.unwrap().expect("and can be taken out again");
+    assert_eq!(still_there, Some(false), "the role is gone");
 }

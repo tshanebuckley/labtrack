@@ -16,6 +16,8 @@ jiff = "1"
 # GitHub tokens: in the system's keychain (Windows Credential Manager, macOS Keychain, Secret Service on Linux).
 keyring = "4"
 qrcodegen = "1.8"
+# Asking for a password at a terminal without putting it on the screen.
+rpassword = "7"
 uuid = "1"
 labtrack-server = { version = "0.12.1", path = "../server" }
 

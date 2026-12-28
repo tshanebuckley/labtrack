@@ -20,6 +20,8 @@ use postgres_native_tls::MakeTlsConnector;
 use uuid::Uuid;
 
 /// What the database is built of. Appended to, never rewritten, as labtrack's own migrations are.
+pub mod admin;
+
 const MIGRATIONS: &[&str] = &["
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
@@ -173,7 +175,16 @@ fn bad(e: postgres::Error) -> Error {
     // postgres::Error shows itself as "db error" and keeps what actually went wrong inside, which
     // is no use to the person reading it or to whoever is looking at the log.
     let said = match e.as_db_error() {
-        Some(d) => d.message().to_string(),
+        // The message alone is often not enough to act on: "role sb5 cannot be dropped because
+        // some objects depend on it" does not say where they are, and PostgreSQL puts that in the
+        // detail. The hint is the server's own advice and is worth passing on unchanged.
+        Some(d) => {
+            let mut said = d.message().to_string();
+            for more in [d.detail(), d.hint()].into_iter().flatten() {
+                said.push_str(&format!(" ({more})"));
+            }
+            said
+        }
         // A connection that never got there has no database error, and says only "error connecting
         // to server" while keeping the reason underneath it.
         None => {
@@ -200,10 +211,28 @@ impl Server {
     /// Who the holder is comes from the role signed in as, not from an argument: a lease is only
     /// worth anything if the person holding it cannot be claimed by somebody else.
     pub fn open(url: &str, computer: &str) -> Result<Self> {
+        Self::open_building_as(url, computer, None)
+    }
+
+    /// Open, building the tables as another role if one is given.
+    ///
+    /// Setting a lab up passes the lab's own role, so that the tables belong to the lab rather
+    /// than to whoever happened to run it. The role is dropped again immediately: everything
+    /// afterwards, the lease above all, rests on signing in as oneself.
+    pub fn open_building_as(url: &str, computer: &str, build_as: Option<&str>) -> Result<Self> {
         let mut db = connect(url)?;
         let holder: String = db.query_one("SELECT current_user::text", &[]).map_err(bad)?.get(0);
         let mut server = Self { db, url: url.into(), holder, computer: computer.into() };
-        server.migrate()?;
+        if let Some(role) = build_as {
+            let sql: String = server.db.query_one("SELECT format('SET ROLE %I', $1::text)", &[&role]).map_err(bad)?.get(0);
+            server.db.batch_execute(&sql).map_err(bad)?;
+        }
+        let out = server.migrate();
+        if build_as.is_some() {
+            server.db.batch_execute("RESET ROLE").map_err(bad)?;
+            server.holder = server.db.query_one("SELECT current_user::text", &[]).map_err(bad)?.get(0);
+        }
+        out?;
         Ok(server)
     }
 
@@ -412,7 +441,7 @@ impl Server {
 
 /// libpq takes `sslrootcert` in the URL; postgres::Config does not know it and refuses the lot, so
 /// it is taken out here and used to build the connector instead.
-fn split_root_cert(url: &str) -> (String, Option<String>) {
+pub(crate) fn split_root_cert(url: &str) -> (String, Option<String>) {
     let mut kept: Vec<&str> = vec![];
     let mut ca = None;
     for part in url.split_whitespace() {

@@ -18,6 +18,7 @@ mod look;
 mod plates;
 mod samples;
 mod search;
+mod server_commands;
 mod settings;
 mod sheet;
 mod shell;
@@ -32,7 +33,8 @@ const HELP: &str = "labtrack: tracks organoids and cell cultures.
 
   labtrack                 open the lab's data
   labtrack --data FOLDER   open (or start) the data in FOLDER
-  labtrack --demo          open made-up example data (kept apart from the lab's)";
+  labtrack --demo          open made-up example data (kept apart from the lab's)
+  labtrack server          set up and look after the lab's shared database";
 
 actions!(labtrack, [Quit]);
 
@@ -74,6 +76,10 @@ impl Render for Problem {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Setting the lab's database up happens at a terminal, with no window and no store.
+    if args.first().is_some_and(|a| a == "server") {
+        std::process::exit(server_commands::run(&args[1..]));
+    }
     let (mut folder, mut demo) = (None, false);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {

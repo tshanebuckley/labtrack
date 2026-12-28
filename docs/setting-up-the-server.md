@@ -41,7 +41,25 @@ own transaction rather than relying on the session.
 
 ## Making it
 
-As an administrator, connected to the server:
+```
+labtrack server set-up --url "<the administrator's connection>"
+labtrack server add-user sb
+labtrack server add-user ld
+```
+
+That is the whole of it. `set-up` makes the lab's role, a database the lab owns, and the tables
+inside it; each `add-user` makes one person and prints a password to hand them, which is not
+stored anywhere and is not shown again. `--ask` instead asks for one at the terminal without
+putting it on the screen.
+
+The connection can be a `postgres://` URI, as a managed provider gives it, or the keyword form.
+Putting it in `LABTRACK_PG` instead of passing `--url` keeps the password out of the shell's
+history.
+
+On macOS the binary lives inside the application, so an administrator types
+`/Applications/labtrack.app/Contents/MacOS/labtrack server set-up …`.
+
+### What it does, for anyone who would rather read it first
 
 ```sql
 -- The lab itself. Nobody logs in as this; it exists to own things.
@@ -56,34 +74,40 @@ GRANT a_whole_lab TO CURRENT_USER;
 -- The database, owned by the lab rather than by a person who may leave.
 CREATE DATABASE labtrack OWNER a_whole_lab;
 
+-- Then, inside that database and acting as the lab, labtrack builds its tables, so that
+-- every one of them belongs to a_whole_lab and none of them to a person.
+
 -- One per person. The name is what their colleagues will see on a held experiment,
 -- so use the initials or the name the lab already uses, not 'user1'.
 CREATE ROLE sb LOGIN PASSWORD '…' IN ROLE a_whole_lab;
-CREATE ROLE ld LOGIN PASSWORD '…' IN ROLE a_whole_lab;
 ```
 
-Then the first person opens labtrack, fills in the lab's server in Settings and presses Connect.
-That builds the tables and shares them with `a_whole_lab`. Everyone else connects afterwards and
-finds a database ready for them.
+Names and passwords are quoted by PostgreSQL's own `format('%I')` and `format('%L')` rather than
+by escaping code in labtrack, and a name that would need quoting at all is refused with a sentence
+instead. One caveat worth knowing: a server with `log_statement = all` records the `CREATE ROLE`
+line, password included, as it would for any client. On a managed provider that log is the
+provider's to see.
 
-To add someone later, the `CREATE ROLE … IN ROLE a_whole_lab` line is the whole of it.
+## Afterwards
 
-### On Neon
+```
+labtrack server add-user ab                 someone joining
+labtrack server remove-user ab              someone who has left
+labtrack server remove-user ab --suspend    someone on leave: the role stays, it just can't sign in
+labtrack server back-up --to lab.dump       the whole database, with pg_dump
+```
 
-The free plan does this fine. Work in the Neon console's SQL editor as `neondb_owner`, which has
-the CREATEDB and CREATEROLE rights the script needs and is not a superuser, which is why the
-`GRANT` line above is not optional there. Then in labtrack's settings:
+`remove-user` keeps every entry they ever wrote — who wrote one is stored as text and the events
+table refuses deletions outright — and frees anything they were still holding, which would
+otherwise keep the rest of the lab out until it lapsed. It is one transaction, so a refusal part
+way through leaves nothing changed. `--suspend` is the one to reach for when somebody may come
+back: `ALTER ROLE ab LOGIN` lets them in again.
 
-- **Host** the project's host, and prefer the one **without** `-pooler` in it.
-- **Database** `labtrack`, **User** that person's role, **Port** 5432.
-- **Encrypted** on, **Certificate** left empty: Neon's certificate is signed by a public authority,
-  which labtrack already trusts. Tested both ways — with the authority in the machine's store it
-  connects with no file named, and without it the handshake is refused, so a made-up certificate
-  still gets nowhere.
-
-Compute sleeps after about five minutes of quiet, so the first action after a break waits a moment
-while it wakes. Watch the compute-hours if the lab leaves labtrack open all day; moving to the
-paid tier is a billing change, not a migration.
+`back-up` uses PostgreSQL's own `pg_dump` in its custom format, and checks first that the
+`pg_dump` on the machine is not older than the server, because an older one refuses a newer server
+and that is a poor thing to discover at the end of the day. Read one back with
+`pg_restore --dbname <connection> lab.dump`; it carries the tables, the entries and the trigger
+that keeps entries from being changed.
 
 ### If a lab already has a schema from an older labtrack
 

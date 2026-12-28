@@ -12,7 +12,14 @@ fn rec(v: Value) -> Record {
 }
 /// Some days ago, at the same time each day (an hour before now, so that the last day's isn't in the future).
 fn on(days: i64, by: &str, note: &str) -> Entry {
-    let at = chrono::Local::now().fixed_offset() - chrono::Duration::minutes(days * 24 * 60 + 60);
+    // Late morning on the day itself, rather than this time of day less an hour: that hour put
+    // everything on the day before whenever the example was made within an hour of midnight, which
+    // is a strange thing to show a person and made searching by the day it happened miss.
+    let at = match days {
+        0 => chrono::Local::now().fixed_offset() - chrono::Duration::minutes(1),
+        _ => crate::event::moment(chrono::Local::now().date_naive() - chrono::Duration::days(days), "11:00")
+            .unwrap_or_else(|_| chrono::Local::now().fixed_offset()),
+    };
     Entry { at, by: by.into(), note: note.into(), ..Default::default() }
 }
 fn put(unit: &str, box_name: &str, position: &str) -> Option<Put> {

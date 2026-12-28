@@ -71,6 +71,8 @@ pub struct Store {
     templates: Vec<TrackKind>,
     /// The lab's server, when there is one. Without it labtrack is what it always was.
     upstream: Option<Box<dyn Upstream>>,
+    /// How far this machine's clock is from the server's. Nothing, until a server says otherwise.
+    skew: chrono::Duration,
 }
 
 /// Tracking graphs as a file: whole histories, to bring into another labtrack or a server.
@@ -131,7 +133,7 @@ impl Store {
                 templates.push(serde_json::from_str(&body?)?);
             }
         }
-        let store = Store { db, path: path.into(), origin, tracks, templates, upstream: None };
+        let store = Store { db, path: path.into(), origin, tracks, templates, upstream: None, skew: chrono::Duration::zero() };
         tables::bring_up_to_date(&store.db, &store.tracks, &store.templates)?;
         Ok(store)
     }
@@ -236,7 +238,7 @@ impl Store {
         if draft.by.trim().is_empty() {
             refuse!("Initials are missing");
         }
-        if draft.at > Local::now() {
+        if draft.at > self.now() {
             refuse!("{} is in the future", draft.at.format("%Y-%m-%d %H:%M"));
         }
         let event = Event {
@@ -246,7 +248,7 @@ impl Store {
             at: Some(draft.at),
             by: draft.by.trim().into(),
             note: draft.note.trim().into(),
-            recorded: Utc::now(),
+            recorded: self.now(),
             origin: self.origin,
             plan: draft.plan,
             action: draft.action,
@@ -270,7 +272,7 @@ impl Store {
             }
         }
         let draft =
-            Draft { track, at: Local::now().fixed_offset(), by: by.into(), note: why.into(), plan: None, action: Action::Voided { event } };
+            Draft { track, at: self.now().fixed_offset(), by: by.into(), note: why.into(), plan: None, action: Action::Voided { event } };
         self.record(draft)
             .map_err(|e| crate::Error::Rule(format!("It can't be taken back: {e}. If later entries depend on it, take those back first.")))
     }
@@ -403,8 +405,27 @@ impl Store {
     }
 
     /// Give the store a server to write to, or take it away.
+    ///
+    /// The server is asked the time as it arrives, and how far out this machine is kept, so that
+    /// every entry afterwards is stamped by the lab's clock rather than this one's. A laptop whose
+    /// clock is a day out would otherwise file a day's work on the wrong day, and nothing in the
+    /// record would say so.
     pub fn serves(&mut self, upstream: Option<Box<dyn Upstream>>) {
         self.upstream = upstream;
+        self.skew = match self.upstream.as_mut().and_then(|up| up.now()) {
+            Some(theirs) => theirs - Utc::now(),
+            None => chrono::Duration::zero(),
+        };
+    }
+
+    /// The time, in UTC, by the lab's clock where there is one.
+    pub fn now(&self) -> chrono::DateTime<Utc> {
+        Utc::now() + self.skew
+    }
+
+    /// How far this machine's clock is from the lab's, for saying so where it matters.
+    pub fn clock_is_out_by(&self) -> chrono::Duration {
+        self.skew
     }
 
     fn keep(&mut self, track: Track) {
@@ -555,10 +576,12 @@ mod handing_over {
     struct Stand {
         how: Arc<Mutex<Sent>>,
         got: Arc<Mutex<Vec<Uuid>>>,
+        /// What the server says the time is, if it is asked.
+        clock: Arc<Mutex<Option<chrono::DateTime<Utc>>>>,
     }
     impl Stand {
         fn new() -> Self {
-            Self { how: Arc::new(Mutex::new(Sent::Taken)), got: Arc::new(Mutex::new(vec![])) }
+            Self { how: Arc::new(Mutex::new(Sent::Taken)), got: Arc::new(Mutex::new(vec![])), clock: Arc::new(Mutex::new(None)) }
         }
         fn set(&self, how: Sent) {
             *self.how.lock().unwrap() = how;
@@ -568,6 +591,9 @@ mod handing_over {
         }
     }
     impl Upstream for Stand {
+        fn now(&mut self) -> Option<chrono::DateTime<Utc>> {
+            *self.clock.lock().unwrap()
+        }
         fn claim(&mut self, _track: Uuid) -> Sent {
             self.how.lock().unwrap().clone()
         }
@@ -601,6 +627,28 @@ mod handing_over {
         let about = [("cell_line".to_string(), serde_json::json!({"value": "H9"}).as_object().unwrap().clone())].into();
         let flask = NewVessel { vessel: "flask_t75".into(), count: Some(1), ..Default::default() };
         make::start(s, lib, entry(), Start { kind: "culture".into(), name: "C".into(), day: None, about, vessels: vec![flask] }).unwrap()
+    }
+
+    /// A laptop whose clock is wrong would otherwise file a day's work on the wrong day, and
+    /// nothing in the record would say so.
+    #[test]
+    fn entries_are_stamped_by_the_lab_s_clock_not_this_one_s() {
+        let (_tmp, mut s, lib, stand) = lab();
+        // This machine is an hour and a half behind the lab.
+        let ahead = Utc::now() + chrono::Duration::minutes(90);
+        *stand.clock.lock().unwrap() = Some(ahead);
+        s.serves(Some(Box::new(stand.clone())));
+
+        let out_by = s.clock_is_out_by().num_minutes();
+        assert!((89..=91).contains(&out_by), "it noticed how far out this machine is: {out_by} minutes");
+
+        let t = a_graph(&mut s, &lib);
+        let stamped = s.track(t).unwrap().events[0].recorded;
+        assert!(stamped > Utc::now() + chrono::Duration::minutes(85), "the entry is stamped by the lab's clock: {stamped}");
+
+        // And with no server there is nothing better than this machine's own clock.
+        s.serves(None);
+        assert_eq!(s.clock_is_out_by(), chrono::Duration::zero());
     }
 
     #[test]

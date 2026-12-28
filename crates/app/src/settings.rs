@@ -1,11 +1,12 @@
 //! Settings: where the data is, the library, and tracking graphs in and out.
 
-use crate::form::{pick, value};
-use crate::look::faint;
+use crate::form::{pick, text_input, value};
+use crate::look::{faint, labelled};
 use crate::sheet::Ask;
 use crate::shell::{Screen, Shell, Studies};
 #[allow(unused_imports)]
 use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::{
     ActiveTheme, Disableable, Sizable,
     button::{Button, ButtonVariants},
@@ -148,8 +149,47 @@ impl Shell {
                                 div()
                                     .flex()
                                     .gap_2()
+                                    .items_end()
+                                    .child(labelled("Machine", Input::new(&self.server.host).id("server-host"), cx).flex_1().min_w_0())
+                                    .child(labelled("Port", Input::new(&self.server.port).id("server-port"), cx).w(px(70.)))
+                                    .child(labelled("Database", Input::new(&self.server.database).id("server-db"), cx).w(px(150.)))
+                                    .child(labelled("Sign in as", Input::new(&self.server.user).id("server-user"), cx).w(px(150.))),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .items_end()
+                                    .child(
+                                        Button::new("server-encrypted")
+                                            .small()
+                                            .when(self.server.encrypted, |b| b.primary())
+                                            .when(!self.server.encrypted, |b| b.outline())
+                                            .label(match self.server.encrypted {
+                                                true => "Encrypted",
+                                                false => "Not encrypted",
+                                            })
+                                            .on_click(cx.listener(|this, _, _window, cx| {
+                                                this.server.encrypted = !this.server.encrypted;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .when(self.server.encrypted, |d| {
+                                        d.child(
+                                            labelled("Its certificate", Input::new(&self.server.certificate).id("server-cert"), cx)
+                                                .flex_1()
+                                                .min_w_0(),
+                                        )
+                                    })
+                                    .when(!self.server.encrypted, |d| {
+                                        d.child(faint(cx).child("Only reasonable for a server on this machine."))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
                                     .items_center()
-                                    .child(div().flex_1().min_w_0().child(Input::new(&self.server_at).id("server-at")))
                                     .child(Button::new("server-connect").small().primary().label("Connect").on_click(
                                         cx.listener(|this, _, window, cx| this.connect_server(window, cx)),
                                     ))
@@ -161,10 +201,7 @@ impl Shell {
                                     )),
                             )
                             .child(faint(cx).child(
-                                "An address as PostgreSQL takes one: host=… user=… dbname=… , and sslmode=require with sslrootcert=… naming the server's certificate for anything but this machine.",
-                            ))
-                            .child(faint(cx).child(
-                                "Each person signs in as themselves, since that is how the server knows who is holding an experiment.",
+                                "Each person signs in as themselves, since that is how the server knows who is holding an experiment. The certificate is only wanted where a server has its own, as a hosted one does.",
                             ))
                             .children((!self.server_said.is_empty()).then(|| line("Said", self.server_said.clone())))
                             .children(match self.store.waiting().map(|w| w.len()).unwrap_or(0) {
@@ -388,8 +425,8 @@ impl Shell {
     /// Opening the connection waits, which is right here: a person who has just typed an address
     /// and pressed a button is waiting to be told whether it worked.
     pub fn connect_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let at = value(&self.server_at, cx).trim().to_string();
-        if at.is_empty() {
+        let at = address_from(&self.server, cx);
+        if value(&self.server.host, cx).trim().is_empty() || value(&self.server.database, cx).trim().is_empty() {
             self.disconnect_server(cx);
             return;
         }
@@ -398,7 +435,7 @@ impl Shell {
             Ok(server) => {
                 let who = server.holder.clone();
                 self.store.serves(Some(Box::new(server)));
-                let _ = self.store.set("server", &at);
+                self.remember_server(cx);
                 self.server_said = format!("Connected as {who}, from {computer}.");
                 // Anything written while there was no server goes now.
                 match self.store.push() {
@@ -429,6 +466,18 @@ impl Shell {
         cx.notify();
     }
 
+    /// Keep what was typed, so it is there again tomorrow.
+    fn remember_server(&self, cx: &App) {
+        let say = |state: &Entity<InputState>| state.read(cx).value().trim().to_string();
+        let _ = self.store.set("server", &address_from(&self.server, cx));
+        let _ = self.store.set("server_host", &say(&self.server.host));
+        let _ = self.store.set("server_port", &say(&self.server.port));
+        let _ = self.store.set("server_database", &say(&self.server.database));
+        let _ = self.store.set("server_user", &say(&self.server.user));
+        let _ = self.store.set("server_certificate", &say(&self.server.certificate));
+        let _ = self.store.set("server_encrypted", if self.server.encrypted { "yes" } else { "no" });
+    }
+
     pub fn disconnect_server(&mut self, cx: &mut Context<Self>) {
         self.store.serves(None);
         let _ = self.store.set("server", "");
@@ -450,4 +499,58 @@ fn hostname() -> Option<String> {
         .or_else(|| std::env::var("HOSTNAME").ok())
         .map(|h| h.trim().to_string())
         .filter(|h| !h.is_empty())
+}
+
+/// The lab's server, as a person would say it: a machine, a database, and who they are. One long
+/// line of `host=… user=…` is how PostgreSQL wants it, not how anybody wants to type it.
+pub struct ServerFields {
+    pub host: Entity<InputState>,
+    pub port: Entity<InputState>,
+    pub database: Entity<InputState>,
+    pub user: Entity<InputState>,
+    pub encrypted: bool,
+    pub certificate: Entity<InputState>,
+}
+
+impl ServerFields {
+    pub fn new(store: &labtrack_core::store::Store, window: &mut Window, cx: &mut App) -> Self {
+        let got = |key: &str, fallback: &str| store.get(key).filter(|v| !v.is_empty()).unwrap_or_else(|| fallback.into());
+        Self {
+            host: text_input(&got("server_host", ""), "db.example.org", window, cx),
+            port: text_input(&got("server_port", "5432"), "5432", window, cx),
+            database: text_input(&got("server_database", ""), "labtrack", window, cx),
+            user: text_input(&got("server_user", ""), "your sign-in", window, cx),
+            // Encrypted unless this is a socket on the same machine, which is the only place it is
+            // reasonable not to be.
+            encrypted: store.get("server_encrypted").map(|v| v == "yes").unwrap_or(true),
+            certificate: text_input(&got("server_certificate", ""), "the server's certificate, if it has its own", window, cx),
+        }
+    }
+}
+
+/// The fields written out the way PostgreSQL asks for them.
+pub fn address_from(f: &ServerFields, cx: &App) -> String {
+    let say = |state: &Entity<InputState>| state.read(cx).value().trim().to_string();
+    let mut parts = vec![];
+    for (key, value) in [("host", say(&f.host)), ("port", say(&f.port)), ("dbname", say(&f.database)), ("user", say(&f.user))] {
+        if !value.is_empty() {
+            parts.push(format!("{key}={value}"));
+        }
+    }
+    match f.encrypted {
+        true => {
+            parts.push("sslmode=require".into());
+            let cert = say(&f.certificate);
+            if !cert.is_empty() {
+                parts.push(format!("sslrootcert={cert}"));
+            }
+        }
+        false => parts.push("sslmode=disable".into()),
+    }
+    parts.join(" ")
+}
+
+/// The address last connected to, if there is one worth trying.
+pub fn saved_address(store: &labtrack_core::store::Store) -> Option<String> {
+    store.get("server").filter(|a| !a.trim().is_empty())
 }

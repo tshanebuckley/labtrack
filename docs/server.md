@@ -239,9 +239,22 @@ wanted costs a retry, while discarding one that was only delayed costs somebody 
 it is what gives it its name, so whoever starts an experiment is given it. That is a separate step
 from writing the first entry, and it is the only time it happens.
 
+### The clock is the server's
+
+Times are kept in UTC and read in the zone the computer is set to, so a lysate taken at eight in
+the evening in New York is on that evening's date and not the next morning's in London. The zone
+is the machine's business; the moment is not.
+
+**What time it is comes from the server.** On connecting, labtrack asks it and keeps how far this
+machine is out, and every entry afterwards is stamped by that. A laptop whose clock is a day
+behind would otherwise file a day's work on the wrong day with nothing in the record to say so.
+With no server there is nothing better than the machine's own clock, and then it is used.
+
 ### In the app
 
-Settings has the lab's server: an address, Connect, and what it last said. labtrack picks it up
+Settings has the lab's server a field at a time — machine, port, database, who you sign in as,
+whether it is encrypted and its certificate — because one long line of `host=… user=…` is how
+PostgreSQL wants it, not how anybody wants to type it. labtrack picks it up
 again when it opens, and a server it cannot reach is not a reason to refuse to start — that is what
 working alone is for. **Send everything up** is for a lab that worked on its own first: its graphs
 are real work the server has never heard of, so they go up oldest first, each checked out to

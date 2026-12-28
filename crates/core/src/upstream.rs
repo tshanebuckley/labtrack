@@ -28,6 +28,13 @@ pub trait Upstream: Send {
     /// after a save that was cut in half will do exactly that.
     fn append(&mut self, events: &[Event]) -> Sent;
 
+    /// What time the server makes it, in UTC.
+    ///
+    /// The clock that matters is the server's, not the one on a laptop that may be minutes out,
+    /// or hours, or set to last Tuesday. `None` while it cannot be reached, and then the machine's
+    /// own clock is all there is.
+    fn now(&mut self) -> Option<chrono::DateTime<chrono::Utc>>;
+
     /// Check out a graph that is about to be started on this computer.
     ///
     /// A graph cannot be checked out before it exists, because starting it is what gives it its

@@ -91,8 +91,8 @@ pub struct Shell {
     pub github: GitHub,
     /// What is typed to put an analysis in from a repository.
     pub adding: crate::github::Adding,
-    /// The lab's server: where it is, and what it last said.
-    pub server_at: Entity<InputState>,
+    /// The lab's server, a field at a time, and what it last said.
+    pub server: crate::settings::ServerFields,
     pub server_said: String,
     pub find_sample: Entity<InputState>,
     /// Samples screen: the kind shown (none: all), and whether those used up are.
@@ -114,11 +114,11 @@ impl Shell {
     pub fn new(store: Store, lib: Library, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let initials = text_input(&store.get("initials").unwrap_or_default(), "e.g. SB", window, cx);
         let find_track = text_input("", "Find", window, cx);
-        let server_at = text_input(&store.get("server").unwrap_or_default(), "host=… user=… dbname=…", window, cx);
+        let server = crate::settings::ServerFields::new(&store, window, cx);
         // Pick the server up again on opening, so a lab that uses one does not have to be told to.
         let mut store = store;
         let mut server_said = String::new();
-        if let Some(at) = store.get("server").filter(|a| !a.trim().is_empty()) {
+        if let Some(at) = crate::settings::saved_address(&store) {
             let computer = crate::settings::computer_name(&store);
             match labtrack_server::Server::open(&at, &computer) {
                 Ok(server) => {
@@ -178,7 +178,7 @@ impl Shell {
             search,
             github: GitHub::new(),
             adding: crate::github::Adding::new(window, cx),
-            server_at,
+            server,
             server_said,
             find_sample,
             kind: None,

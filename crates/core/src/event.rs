@@ -42,8 +42,11 @@ pub struct When {
 }
 
 impl From<DateTime<FixedOffset>> for When {
+    /// The day is the day where the person is. Times are kept in UTC and read in the zone this
+    /// computer is set to, so a lysate taken at eight in the evening in New York is on that
+    /// evening's date and not the next morning's in London.
     fn from(at: DateTime<FixedOffset>) -> Self {
-        Self { date: at.date_naive(), at: Some(at) }
+        Self { date: at.with_timezone(&Local).date_naive(), at: Some(at) }
     }
 }
 
@@ -53,7 +56,7 @@ impl When {
         Self { date: now.date_naive(), at: Some(now) }
     }
     pub fn time(&self) -> Option<String> {
-        self.at.map(|a| a.format("%H:%M").to_string())
+        self.at.map(|a| a.with_timezone(&Local).format("%H:%M").to_string())
     }
     /// Hours from an earlier moment to this one, where both times are known.
     pub fn hours_since(&self, earlier: When) -> Option<f64> {

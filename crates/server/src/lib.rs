@@ -471,6 +471,10 @@ impl labtrack_core::upstream::Upstream for Server {
     /// entry called out of reach is kept and sent again, while one called refused is thrown away.
     /// Keeping a entry nobody wanted costs a retry. Throwing away one that was only delayed costs
     /// somebody their afternoon.
+    fn now(&mut self) -> Option<DateTime<Utc>> {
+        self.with(|db| db.query_one("SELECT now()", &[])).ok().map(|r| r.get(0))
+    }
+
     fn claim(&mut self, track: Uuid) -> Sent {
         // For the ordinary quiet time: the first thing done to a new graph is making it, and the
         // lease is renewed by working on it.

@@ -36,6 +36,67 @@ const HELP: &str = "labtrack: tracks organoids and cell cultures.
   labtrack --demo          open made-up example data (kept apart from the lab's)
   labtrack server          set up and look after the lab's shared database";
 
+/// Write to the terminal that launched us, on Windows, where otherwise nothing would be seen.
+///
+/// A release build on Windows is a windows-subsystem binary, so that opening labtrack does not put
+/// a console window behind it. The cost is that it starts with no console at all: every line
+/// `labtrack server …` prints would go nowhere, and an administrator would watch it say nothing and
+/// conclude it had hung. So borrow the console of whatever launched us, and point the standard
+/// handles at it, since attaching alone does not reliably set them.
+///
+/// None of this applies when the output is already going to a file or a pipe: those handles are
+/// inherited and work without any of it, which is why attaching is allowed to fail quietly.
+#[cfg(windows)]
+fn borrow_the_terminal() {
+    unsafe extern "system" {
+        fn AttachConsole(process: u32) -> i32;
+        fn GetStdHandle(which: u32) -> *mut core::ffi::c_void;
+        fn SetStdHandle(which: u32, handle: *mut core::ffi::c_void) -> i32;
+        fn CreateFileA(
+            name: *const u8,
+            access: u32,
+            share: u32,
+            security: *mut core::ffi::c_void,
+            disposition: u32,
+            flags: u32,
+            template: *mut core::ffi::c_void,
+        ) -> *mut core::ffi::c_void;
+    }
+    const THE_ONE_THAT_LAUNCHED_US: u32 = u32::MAX;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const SHARE_READ_WRITE: u32 = 0x0000_0003;
+    const OPEN_EXISTING: u32 = 3;
+    const INVALID: isize = -1;
+
+    unsafe {
+        if AttachConsole(THE_ONE_THAT_LAUNCHED_US) == 0 {
+            return; // Launched from somewhere with no console, or redirected. Nothing to borrow.
+        }
+        for which in [-11i32 as u32, -12i32 as u32] {
+            // Only where there is no handle already: a redirected stream must be left alone, or
+            // `labtrack server back-up > notes.txt` would write to the screen instead of the file.
+            if !GetStdHandle(which).is_null() && GetStdHandle(which) as isize != INVALID {
+                continue;
+            }
+            let to = CreateFileA(
+                c"CONOUT$".as_ptr() as *const u8,
+                GENERIC_WRITE,
+                SHARE_READ_WRITE,
+                std::ptr::null_mut(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            );
+            if to as isize != INVALID {
+                SetStdHandle(which, to);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn borrow_the_terminal() {}
+
 actions!(labtrack, [Quit]);
 
 /// Where the lab's data is, unless --data says otherwise.
@@ -78,6 +139,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Setting the lab's database up happens at a terminal, with no window and no store.
     if args.first().is_some_and(|a| a == "server") {
+        borrow_the_terminal();
         std::process::exit(server_commands::run(&args[1..]));
     }
     let (mut folder, mut demo) = (None, false);

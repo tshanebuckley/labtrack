@@ -475,11 +475,8 @@ impl labtrack_core::upstream::Upstream for Server {
         self.with(|db| db.query_one("SELECT now()", &[])).ok().map(|r| r.get(0))
     }
 
-    fn claim(&mut self, track: Uuid) -> Sent {
-        // For the ordinary quiet time: the first thing done to a new graph is making it, and the
-        // lease is renewed by working on it.
-        let until = labtrack_core::lease::Quiet::default().until(chrono::Local::now().fixed_offset(), "");
-        match self.take(track, until) {
+    fn hold(&mut self, track: Uuid, until: DateTime<Utc>) -> Sent {
+        match self.take(track, until.fixed_offset()) {
             Ok(_) => Sent::Taken,
             Err(e) => match self.db.is_closed() {
                 true => Sent::OutOfReach(e.to_string()),

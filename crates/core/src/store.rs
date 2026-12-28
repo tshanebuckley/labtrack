@@ -301,9 +301,11 @@ impl Store {
         // Written down as waiting before it is sent, so that a save cut in half by a closing lid
         // leaves the entry on the disk and the work still to do plain to see.
         // A graph being started here is checked out here: there was nothing to check out before.
-        let starting = new.iter().any(|e| matches!(e.action, Action::TrackStarted { .. }));
-        if let Some(up) = self.upstream.as_mut().filter(|_| tell_server && starting)
-            && let Sent::Refused(why) = up.claim(track)
+        // Starting a graph here holds it; writing to one holds it again, further out, so it does
+        // not lapse under the person doing the work.
+        let until = self.quiet().until(self.now().fixed_offset(), &step_of(&new)).to_utc();
+        if let Some(up) = self.upstream.as_mut().filter(|_| tell_server)
+            && let Sent::Refused(why) = up.hold(track, until)
         {
             refuse!("{why}");
         }
@@ -362,9 +364,9 @@ impl Store {
         for event in waiting {
             // A graph the server has never heard of is checked out by the act of sending it up,
             // exactly as starting one here checks it out.
-            if matches!(event.action, Action::TrackStarted { .. })
-                && let Some(up) = &mut self.upstream
-                && let Sent::Refused(why) = up.claim(event.track)
+            let until = self.quiet().until(self.now().fixed_offset(), &step_of(std::slice::from_ref(&event))).to_utc();
+            if let Some(up) = &mut self.upstream
+                && let Sent::Refused(why) = up.hold(event.track, until)
             {
                 refuse!("{why}");
             }
@@ -416,6 +418,21 @@ impl Store {
             Some(theirs) => theirs - Utc::now(),
             None => chrono::Duration::zero(),
         };
+    }
+
+    /// How long a lease lasts untouched, by step: the lab's own times where it has set them.
+    pub fn quiet(&self) -> crate::lease::Quiet {
+        self.get("quiet").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    /// Hold a graph a while longer, because somebody is working on it without writing anything
+    /// down yet: counting a plate by eye takes an hour and makes no entry until the end.
+    pub fn hold(&mut self, track: Uuid, step: &str) -> Result<()> {
+        let until = self.quiet().until(self.now().fixed_offset(), step).to_utc();
+        match self.upstream.as_mut().map(|up| up.hold(track, until)) {
+            Some(Sent::Refused(why)) => refuse!("{why}"),
+            _ => Ok(()),
+        }
     }
 
     /// The time, in UTC, by the lab's clock where there is one.
@@ -491,6 +508,20 @@ fn sort(tracks: &mut [Track]) {
 
 /// Write an entry down as still owed to the server. Twice is no error: a save tried again is the
 /// ordinary case, not a mistake.
+/// Which step a batch of entries is about, for how long its lease should last. The first that
+/// names one wins; most batches are about one thing.
+fn step_of(events: &[Event]) -> String {
+    events
+        .iter()
+        .find_map(|e| match &e.action {
+            Action::Derived { nodes, .. } => nodes.first().map(|n| n.kind.clone()),
+            Action::TrackStarted { kind, .. } => Some(kind.clone()),
+            Action::Analysed { .. } => Some("qpcr".into()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 fn wait(db: &Connection, e: &Event) -> Result<()> {
     db.execute(
         "INSERT OR IGNORE INTO waiting (event, track, body, made) VALUES (?1, ?2, ?3, ?4)",
@@ -578,10 +609,17 @@ mod handing_over {
         got: Arc<Mutex<Vec<Uuid>>>,
         /// What the server says the time is, if it is asked.
         clock: Arc<Mutex<Option<chrono::DateTime<Utc>>>>,
+        /// When the graph it holds would lapse, as last asked.
+        held: Arc<Mutex<Option<chrono::DateTime<Utc>>>>,
     }
     impl Stand {
         fn new() -> Self {
-            Self { how: Arc::new(Mutex::new(Sent::Taken)), got: Arc::new(Mutex::new(vec![])), clock: Arc::new(Mutex::new(None)) }
+            Self {
+                how: Arc::new(Mutex::new(Sent::Taken)),
+                got: Arc::new(Mutex::new(vec![])),
+                clock: Arc::new(Mutex::new(None)),
+                held: Arc::new(Mutex::new(None)),
+            }
         }
         fn set(&self, how: Sent) {
             *self.how.lock().unwrap() = how;
@@ -594,7 +632,8 @@ mod handing_over {
         fn now(&mut self) -> Option<chrono::DateTime<Utc>> {
             *self.clock.lock().unwrap()
         }
-        fn claim(&mut self, _track: Uuid) -> Sent {
+        fn hold(&mut self, _track: Uuid, until: chrono::DateTime<Utc>) -> Sent {
+            *self.held.lock().unwrap() = Some(until);
             self.how.lock().unwrap().clone()
         }
         fn append(&mut self, events: &[Event]) -> Sent {

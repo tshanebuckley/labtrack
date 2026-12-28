@@ -35,10 +35,11 @@ pub trait Upstream: Send {
     /// own clock is all there is.
     fn now(&mut self) -> Option<chrono::DateTime<chrono::Utc>>;
 
-    /// Check out a graph that is about to be started on this computer.
+    /// Hold a graph until that moment: check it out, or push back when it would lapse.
     ///
-    /// A graph cannot be checked out before it exists, because starting it is what gives it its
-    /// name, so the one who starts an experiment is given it. Called just before the first entry
-    /// of a new graph and never otherwise.
-    fn claim(&mut self, track: uuid::Uuid) -> Sent;
+    /// The same thing either way, which is why it is one method. A graph cannot be checked out
+    /// before it exists, since starting it is what gives it its name, so starting one here holds
+    /// it; and working on one holds it again, further out, so it does not lapse under the person
+    /// doing the work.
+    fn hold(&mut self, track: uuid::Uuid, until: chrono::DateTime<chrono::Utc>) -> Sent;
 }

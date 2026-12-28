@@ -301,3 +301,34 @@ fn a_store_writes_through_to_the_server_and_keeps_nothing_owed() {
     assert!(refused.contains("checked out"), "{refused}");
     assert!(store.waiting().unwrap().is_empty(), "a refusal leaves nothing owed");
 }
+
+/// A lease must not lapse under the person doing the work, and a long step must not be measured
+/// by a short step's clock.
+#[test]
+fn working_on_a_graph_holds_it_for_as_long_as_the_step_takes() {
+    let Some(base) = base() else { return };
+    let Some(_) = open_as("sb", "setting-up") else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&tmp.path().join("lab.db")).unwrap();
+    let lib = Library::built_in();
+    store.serves(Some(Box::new(Server::open(&as_user(&base, "sb"), "bench-1").unwrap())));
+
+    let about = [("cell_line".to_string(), json!({"value": "H9"}).as_object().unwrap().clone())].into();
+    let flask = NewVessel { vessel: "flask_t75".into(), count: Some(1), ..Default::default() };
+    let at = Entry { at: chrono::Local::now().fixed_offset(), by: "SB".into(), ..Default::default() };
+    let start = Start { kind: "culture".into(), name: "Held".into(), day: None, about, vessels: vec![flask] };
+    let made = make::start(&mut store, &lib, at, start).unwrap();
+
+    let mut watching = Server::open(&as_user(&base, "ld"), "hood-2").unwrap();
+    let first = watching.lease(made).unwrap().unwrap().until;
+
+    // Somebody counting a plate by eye writes nothing for an hour; holding it says they are there.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    store.hold(made, "imaging").unwrap();
+    let longer = watching.lease(made).unwrap().unwrap().until;
+    assert!(longer > first, "the lease was pushed back: {first} then {longer}");
+
+    // And a step that takes an afternoon is given one, rather than the ordinary half hour.
+    let held_for = longer - store.now().fixed_offset();
+    assert!(held_for.num_minutes() > 200, "imaging holds it for hours, not minutes: {held_for}");
+}

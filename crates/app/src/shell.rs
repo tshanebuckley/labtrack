@@ -94,6 +94,8 @@ pub struct Shell {
     /// The lab's server, a field at a time, and what it last said.
     pub server: crate::settings::ServerFields,
     pub server_said: String,
+    /// The graph last held open, and when, so it is not asked for again every time this draws.
+    held: Option<(Uuid, std::time::Instant)>,
     pub find_sample: Entity<InputState>,
     /// Samples screen: the kind shown (none: all), and whether those used up are.
     pub kind: Option<String>,
@@ -180,6 +182,7 @@ impl Shell {
             adding: crate::github::Adding::new(window, cx),
             server,
             server_said,
+            held: None,
             find_sample,
             kind: None,
             gone: false,
@@ -379,8 +382,27 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// Say to the server, now and then, that the graph on screen is still being worked on.
+    ///
+    /// Somebody counting a plate by eye writes nothing for an hour, and their lease would lapse
+    /// under them. This is drawn through often, so it only speaks every few minutes, and quietly:
+    /// a server out of reach is not something to interrupt a person about while they are counting.
+    fn keep_holding(&mut self) {
+        let Some(track) = self.track else { return };
+        let fresh = self.held.is_some_and(|(was, when)| was == track && when.elapsed() < std::time::Duration::from_secs(150));
+        if fresh {
+            return;
+        }
+        let step = self.node.and_then(|n| self.store.track(track).and_then(|t| t.node(n).map(|n| n.kind.clone()))).unwrap_or_default();
+        let _ = self.store.hold(track, &step);
+        self.held = Some((track, std::time::Instant::now()));
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_holding();
         let screen = match self.screen {
             Screen::Tracking => self.tracking(cx),
             Screen::Plates => self.plates(window, cx),

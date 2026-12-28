@@ -260,12 +260,23 @@ working alone is for. **Send everything up** is for a lab that worked on its own
 are real work the server has never heard of, so they go up oldest first, each checked out to
 whoever sent it.
 
+### Holding, and holding on
+
+Checking a graph out and pushing back when it would lapse are one thing, which is why they are one
+method. Starting a graph holds it; writing to it holds it again, further out; and the graph on
+screen is held every few minutes while it is open, because somebody counting a plate by eye writes
+nothing for an hour and their lease would otherwise lapse under them. How far out depends on the
+step: imaging gets its four hours, a lysate its half hour.
+
+That last one is said quietly. A server out of reach is not worth interrupting somebody about
+while they are counting.
+
 ### Not built yet
 
-- Nothing renews a lease while a person is working, so one lapses after its quiet time however busy
-  they are, and nothing shows who holds a graph. `Worker` is what the app should hold for that, on
-  its own thread, rather than the `Server` it holds now.
-- The quiet times are defaults nobody can change from the settings screen.
+- Nothing shows who holds a graph, so a person meets the refusal rather than seeing it coming.
+  `Worker` is what the app should hold for that, on its own thread, rather than the `Server` it
+  holds now.
+- The quiet times are read from the store but nothing in the settings screen writes them.
 - Writing waits for the server, which is what was asked for. It is a round trip per entry, so it
   will be felt on a slow connection. The write-ahead log is what makes that safe rather than quick:
   nothing is lost, but nothing is hidden either.

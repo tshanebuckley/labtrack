@@ -91,6 +91,9 @@ pub struct Shell {
     pub github: GitHub,
     /// What is typed to put an analysis in from a repository.
     pub adding: crate::github::Adding,
+    /// The lab's server: where it is, and what it last said.
+    pub server_at: Entity<InputState>,
+    pub server_said: String,
     pub find_sample: Entity<InputState>,
     /// Samples screen: the kind shown (none: all), and whether those used up are.
     pub kind: Option<String>,
@@ -111,6 +114,22 @@ impl Shell {
     pub fn new(store: Store, lib: Library, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let initials = text_input(&store.get("initials").unwrap_or_default(), "e.g. SB", window, cx);
         let find_track = text_input("", "Find", window, cx);
+        let server_at = text_input(&store.get("server").unwrap_or_default(), "host=… user=… dbname=…", window, cx);
+        // Pick the server up again on opening, so a lab that uses one does not have to be told to.
+        let mut store = store;
+        let mut server_said = String::new();
+        if let Some(at) = store.get("server").filter(|a| !a.trim().is_empty()) {
+            let computer = crate::settings::computer_name(&store);
+            match labtrack_server::Server::open(&at, &computer) {
+                Ok(server) => {
+                    server_said = format!("Connected as {}, from {computer}.", server.holder);
+                    store.serves(Some(Box::new(server)));
+                    let _ = store.push();
+                }
+                // Not reaching it is not a reason to refuse to start: that is what working alone is for.
+                Err(e) => server_said = format!("{e} — working from this computer's own file until it is reachable."),
+            }
+        }
         let find_sample = text_input("", "Find a code, condition, place…", window, cx);
         let (filter, search) = (GraphFilter::new(window, cx), Search::new(window, cx));
         let mut subscriptions = vec![
@@ -159,6 +178,8 @@ impl Shell {
             search,
             github: GitHub::new(),
             adding: crate::github::Adding::new(window, cx),
+            server_at,
+            server_said,
             find_sample,
             kind: None,
             gone: false,

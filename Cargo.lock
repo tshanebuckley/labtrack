@@ -4330,6 +4330,7 @@ dependencies = [
  "keyring",
  "labdomain",
  "labtrack-core",
+ "labtrack-server",
  "qrcodegen",
  "serde_json",
  "tempfile",

@@ -142,6 +142,37 @@ impl Shell {
                             .children(units)
                             .child(div().flex().child(Button::new("add-unit").small().outline().label("Add a storage unit").on_click(cx.listener(|this, _, window, cx| this.ask(Ask::Unit(None), window, cx))))),
                     )
+                    .child(
+                        part("The lab's server")
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(div().flex_1().min_w_0().child(Input::new(&self.server_at).id("server-at")))
+                                    .child(Button::new("server-connect").small().primary().label("Connect").on_click(
+                                        cx.listener(|this, _, window, cx| this.connect_server(window, cx)),
+                                    ))
+                                    .child(Button::new("server-send-all").small().outline().label("Send everything up").on_click(
+                                        cx.listener(|this, _, window, cx| this.send_everything(window, cx)),
+                                    ))
+                                    .child(Button::new("server-off").small().outline().label("Work alone").on_click(
+                                        cx.listener(|this, _, _window, cx| this.disconnect_server(cx)),
+                                    )),
+                            )
+                            .child(faint(cx).child(
+                                "An address as PostgreSQL takes one: host=… user=… dbname=… , and sslmode=require with sslrootcert=… naming the server's certificate for anything but this machine.",
+                            ))
+                            .child(faint(cx).child(
+                                "Each person signs in as themselves, since that is how the server knows who is holding an experiment.",
+                            ))
+                            .children((!self.server_said.is_empty()).then(|| line("Said", self.server_said.clone())))
+                            .children(match self.store.waiting().map(|w| w.len()).unwrap_or(0) {
+                                0 => None,
+                                n => Some(line("Waiting to go up", format!("{n} entries"))),
+                            })
+                            .child(line("This computer", self.computer_name())),
+                    )
                     .child(part("GitHub").child(self.github_settings(cx)))
                     .child(
                         part("Library: what can be tracked and recorded")
@@ -343,4 +374,80 @@ impl Shell {
                     .when_some(self.github.checked.clone(), |d, said| d.child(faint_text(said))),
             )
     }
+}
+
+impl Shell {
+    /// What this computer is called to the server, so a person's laptop and their desktop are told
+    /// apart. The machine's own name, which is what a person would call it anyway.
+    pub fn computer_name(&self) -> String {
+        computer_name(&self.store)
+    }
+
+    /// Point labtrack at the lab's server, or at nothing.
+    ///
+    /// Opening the connection waits, which is right here: a person who has just typed an address
+    /// and pressed a button is waiting to be told whether it worked.
+    pub fn connect_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = value(&self.server_at, cx).trim().to_string();
+        if at.is_empty() {
+            self.disconnect_server(cx);
+            return;
+        }
+        let computer = self.computer_name();
+        match labtrack_server::Server::open(&at, &computer) {
+            Ok(server) => {
+                let who = server.holder.clone();
+                self.store.serves(Some(Box::new(server)));
+                let _ = self.store.set("server", &at);
+                self.server_said = format!("Connected as {who}, from {computer}.");
+                // Anything written while there was no server goes now.
+                match self.store.push() {
+                    Ok(0) => {}
+                    Ok(n) => self.server_said.push_str(&format!(" {n} entries that were waiting have gone up.")),
+                    Err(e) => self.warn(e.to_string(), window, cx),
+                }
+            }
+            Err(e) => {
+                self.store.serves(None);
+                self.server_said = e.to_string();
+            }
+        }
+        cx.notify();
+    }
+
+    /// Hand the lab's existing work to a server that has never seen it.
+    pub fn send_everything(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.store.send_everything().and_then(|owed| self.store.push().map(|sent| (owed, sent))) {
+            Ok((owed, sent)) => {
+                self.server_said = match self.store.waiting().map(|w| w.len()).unwrap_or(0) {
+                    0 => format!("All {owed} entries are on the server."),
+                    left => format!("{sent} of {owed} entries have gone up; {left} are still waiting."),
+                }
+            }
+            Err(e) => self.warn(e.to_string(), window, cx),
+        }
+        cx.notify();
+    }
+
+    pub fn disconnect_server(&mut self, cx: &mut Context<Self>) {
+        self.store.serves(None);
+        let _ = self.store.set("server", "");
+        self.server_said = "Not connected: this computer's own file is all there is.".into();
+        cx.notify();
+    }
+}
+
+/// What this computer is called to the server, so a person's laptop and their desktop are told
+/// apart. The machine's own name, which is what a person would call it anyway.
+pub fn computer_name(store: &labtrack_core::store::Store) -> String {
+    store.get("computer").filter(|c| !c.trim().is_empty()).or_else(hostname).unwrap_or_else(|| "this computer".into())
+}
+
+fn hostname() -> Option<String> {
+    std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
 }

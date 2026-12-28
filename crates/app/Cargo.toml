@@ -17,6 +17,7 @@ jiff = "1"
 keyring = "4"
 qrcodegen = "1.8"
 uuid = "1"
+labtrack-server = { version = "0.12.1", path = "../server" }
 
 [dev-dependencies]
 gpui-kit = { version = "1.1", features = ["test-support"] }

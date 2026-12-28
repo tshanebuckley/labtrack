@@ -239,13 +239,23 @@ wanted costs a retry, while discarding one that was only delayed costs somebody 
 it is what gives it its name, so whoever starts an experiment is given it. That is a separate step
 from writing the first entry, and it is the only time it happens.
 
+### In the app
+
+Settings has the lab's server: an address, Connect, and what it last said. labtrack picks it up
+again when it opens, and a server it cannot reach is not a reason to refuse to start — that is what
+working alone is for. **Send everything up** is for a lab that worked on its own first: its graphs
+are real work the server has never heard of, so they go up oldest first, each checked out to
+whoever sent it.
+
 ### Not built yet
 
-- The write-through: `Store` still writes only to SQLite. Making its seventeen methods a trait, with
-  today's SQLite as one implementation and the server beside it, is the next piece.
-- Anything in the app: no screen shows who holds a graph, and nothing renews a lease while a person
-  is working. The quiet times are therefore defaults nobody can yet change from the settings screen.
-  `Worker` is what the app should hold when that is built, not `Server`.
+- Nothing renews a lease while a person is working, so one lapses after its quiet time however busy
+  they are, and nothing shows who holds a graph. `Worker` is what the app should hold for that, on
+  its own thread, rather than the `Server` it holds now.
+- The quiet times are defaults nobody can change from the settings screen.
+- Writing waits for the server, which is what was asked for. It is a round trip per entry, so it
+  will be felt on a slow connection. The write-ahead log is what makes that safe rather than quick:
+  nothing is lost, but nothing is hidden either.
 
 ## Still to settle while building
 

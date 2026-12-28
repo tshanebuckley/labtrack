@@ -358,6 +358,14 @@ impl Store {
         }
         let mut done = 0;
         for event in waiting {
+            // A graph the server has never heard of is checked out by the act of sending it up,
+            // exactly as starting one here checks it out.
+            if matches!(event.action, Action::TrackStarted { .. })
+                && let Some(up) = &mut self.upstream
+                && let Sent::Refused(why) = up.claim(event.track)
+            {
+                refuse!("{why}");
+            }
             let sent = match &mut self.upstream {
                 Some(up) => up.append(std::slice::from_ref(&event)),
                 None => break,
@@ -377,6 +385,21 @@ impl Store {
             }
         }
         Ok(done)
+    }
+
+    /// Put every entry already here on the list of what the server is owed.
+    ///
+    /// For a lab that worked on its own and has now got a server: those graphs are real work, and
+    /// the server has never heard of them. Pushing afterwards sends them up, oldest first, so the
+    /// graphs arrive in the order they were made and each is checked out to whoever is sending.
+    pub fn send_everything(&mut self) -> Result<usize> {
+        let all: Vec<Event> = self.tracks.iter().flat_map(|t| t.events.iter().cloned()).collect();
+        let tx = self.db.transaction()?;
+        for e in &all {
+            wait(&tx, e)?;
+        }
+        tx.commit()?;
+        Ok(all.len())
     }
 
     /// Give the store a server to write to, or take it away.
@@ -617,6 +640,26 @@ mod handing_over {
         assert!(e.contains("LD has this experiment checked out"), "{e}");
         assert_eq!(s.track(t).unwrap().events.len(), was, "the graph is as it was");
         assert!(s.waiting().unwrap().is_empty(), "and nothing is owed: it was never ours to write");
+    }
+
+    #[test]
+    fn a_lab_that_worked_alone_can_hand_everything_to_a_new_server() {
+        // Worked alone first: no server at all, so nothing was ever owed to one.
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = Store::open(&tmp.path().join("t.db")).unwrap();
+        let lib = Library::built_in();
+        let t = a_graph(&mut s, &lib);
+        let made = s.track(t).unwrap().events.len();
+        assert!(s.waiting().unwrap().is_empty(), "nothing is owed when there is nobody to owe it to");
+
+        // A server arrives, and the lab's own work goes up, graphs and all.
+        let stand = Stand::new();
+        s.serves(Some(Box::new(stand.clone())));
+        assert_eq!(s.send_everything().unwrap(), made);
+        assert_eq!(s.push().unwrap(), made);
+        assert!(s.waiting().unwrap().is_empty(), "and nothing is left owed");
+        assert_eq!(stand.got().len(), made, "the server has all of it");
+        assert_eq!(s.track(t).unwrap().events.len(), made, "and the graph is unchanged");
     }
 
     #[test]

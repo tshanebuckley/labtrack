@@ -1,5 +1,7 @@
 # A shared backend, and checking an experiment out
 
+For putting one up, see [setting-up-the-server.md](setting-up-the-server.md).
+
 labtrack keeps a lab's work in SQLite beside the person using it, and several people already share
 through GitHub, pushing and pulling entries and merging with Keep mine or Keep theirs. That works
 because entries are append-only and a graph is rebuilt by replaying them: two people who worked

@@ -93,6 +93,19 @@ pub struct RecordForm {
     depth: usize,
 }
 
+/// What a date field's default means: a date as written, or `today`.
+///
+/// Dates ignored their default until now, which left the one date worth defaulting — the day
+/// something was collected, almost always the day it is written down — starting empty on every
+/// form. `today` has to be a word rather than a date because a date written in a module file is
+/// right for one day and wrong afterwards.
+fn a_day(default: Option<&str>) -> Option<chrono::NaiveDate> {
+    match default?.trim() {
+        "today" => Some(chrono::Local::now().date_naive()),
+        written => written.parse().ok(),
+    }
+}
+
 impl RecordForm {
     pub fn new(fields: Vec<Field>, lib: Rc<Library>, window: &mut Window, cx: &mut App) -> Entity<Self> {
         Self::nested(fields, None, lib, 0, window, cx)
@@ -115,7 +128,10 @@ impl RecordForm {
         let mut out = vec![];
         for f in fields {
             let kind = match f.kind {
-                FieldKind::Date => Kind::Date(date_input(now(&f.key).and_then(|d| d.parse().ok()), window, cx)),
+                FieldKind::Date => {
+                    let filled = now(&f.key).and_then(|d| d.parse().ok());
+                    Kind::Date(date_input(filled.or_else(|| a_day(f.default.as_deref())), window, cx))
+                }
                 FieldKind::Items => {
                     let Some(child) = f.condition.as_deref().and_then(|c| lib.condition(c)).filter(|_| depth < 4).cloned() else {
                         continue;
@@ -249,4 +265,20 @@ pub fn menu(
         })
     });
     button.into_any_element()
+}
+
+#[cfg(test)]
+mod defaults {
+    use super::a_day;
+
+    /// `today` is a word, not a date, because a date written into a module file is right on the day
+    /// it was written and wrong every day after.
+    #[test]
+    fn a_date_field_can_default_to_today_or_to_a_day() {
+        assert_eq!(a_day(Some("today")), Some(chrono::Local::now().date_naive()));
+        assert_eq!(a_day(Some("  today ")), Some(chrono::Local::now().date_naive()));
+        assert_eq!(a_day(Some("2026-06-01")), "2026-06-01".parse().ok());
+        assert_eq!(a_day(None), None);
+        assert_eq!(a_day(Some("whenever")), None, "nonsense leaves the field empty rather than guessing");
+    }
 }

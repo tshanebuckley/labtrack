@@ -14,11 +14,13 @@ fields:
     type: dropdown
     allowCustom: true
     options: [96 wells, 384 wells]
+    default: "96 wells"
   - key: chemistry
     label: Chemistry
     type: dropdown
     allowCustom: true
     options: [SYBR Green, TaqMan]
+    default: "SYBR Green"
   - key: instrument
     label: Instrument
     type: text

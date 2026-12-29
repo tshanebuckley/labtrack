@@ -14,5 +14,6 @@ fields:
     type: dropdown
     allowCustom: true
     options: [Spun 10 min 1000 g, Not cleared]
+    default: "Spun 10 min 1000 g"
 description: Medium taken off a well or dish, to titre the virus in it.
 order: 7

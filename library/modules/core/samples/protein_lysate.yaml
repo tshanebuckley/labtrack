@@ -12,6 +12,7 @@ fields:
     type: dropdown
     allowCustom: true
     options: [RIPA, Laemmli]
+    default: "RIPA"
   - key: volume
     label: Volume
     type: number

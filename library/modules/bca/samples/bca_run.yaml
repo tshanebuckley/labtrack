@@ -10,11 +10,13 @@ fields:
     type: dropdown
     allowCustom: true
     options: [Pierce BCA, Pierce Micro BCA]
+    default: "Pierce BCA"
   - key: plate
     label: Plate
     type: dropdown
     allowCustom: true
     options: [96 wells, 384 wells]
+    default: "96 wells"
   - key: reader
     label: Plate reader
     type: text

@@ -27,6 +27,7 @@ fields:
     type: dropdown
     allowCustom: true
     options: [0.5% methylcellulose, 1% agarose, 2% methylcellulose]
+    default: "0.5% methylcellulose"
   - key: days
     label: Days under overlay
     type: number
@@ -35,5 +36,6 @@ fields:
     type: dropdown
     allowCustom: true
     options: [Crystal violet, Neutral red]
+    default: "Crystal violet"
 description: One plate of a plaque assay, with supernatants of any study on it.
 order: 11

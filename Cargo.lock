@@ -4322,7 +4322,7 @@ dependencies = [
 
 [[package]]
 name = "labtrack"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "chrono",
  "gpui-kit",
@@ -4340,7 +4340,7 @@ dependencies = [
 
 [[package]]
 name = "labtrack-core"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "calamine",
  "chrono",
@@ -4362,7 +4362,7 @@ dependencies = [
 
 [[package]]
 name = "labtrack-plugin-api"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4370,7 +4370,7 @@ dependencies = [
 
 [[package]]
 name = "labtrack-server"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "chrono",
  "labtrack-core",

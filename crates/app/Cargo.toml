@@ -19,7 +19,7 @@ qrcodegen = "1.8"
 # Asking for a password at a terminal without putting it on the screen.
 rpassword = "7"
 uuid = "1"
-labtrack-server = { version = "0.12.1", path = "../server" }
+labtrack-server = { version = "0.13.0", path = "../server" }
 
 [dev-dependencies]
 gpui-kit = { version = "1.1", features = ["test-support"] }

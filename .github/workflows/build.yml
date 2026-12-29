@@ -35,6 +35,16 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      # The flake reads the version out of Cargo.toml, so a release and the flake cannot disagree
+      # about what they are. A literal version written in here would be a second place to remember.
+      - name: The flake takes its version from Cargo.toml
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          if grep -rnE '^[[:space:]]*version = "[0-9]' flake.nix nix/; then
+            echo "A version is written out above. Read it from Cargo.toml instead." >&2
+            exit 1
+          fi
       - name: Libraries GPUI needs
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libxkbcommon-dev libwayland-dev libfontconfig1-dev libx11-xcb-dev

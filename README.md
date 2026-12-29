@@ -136,6 +136,31 @@ already started on one of its templates still renders, because the store keeps t
 Your lab's own definitions go in the plain `conditions/`, `vessels/`, `samples/` and `graphs/` folders beside
 `modules/`, where no upgrade can overwrite them; `library/README.txt` says how.
 
+## Installing
+
+Each release carries a build for Linux, macOS and Windows at
+[the releases page](https://github.com/tshanebuckley/labtrack/releases/latest). They are plain
+downloads needing no account, and they unpack to a single binary:
+
+    tar -xzf labtrack-linux-x64.tar.gz && ./labtrack/labtrack
+
+They are not signed, so macOS and Windows will say so the first time.
+
+With Nix, no download is needed and nothing has to be unpacked:
+
+    nix run github:tshanebuckley/labtrack            # whatever is on main
+    nix run github:tshanebuckley/labtrack/v0.13.0    # a release, from 0.13.0 onwards
+
+This is the way in on NixOS, where a downloaded binary will not run: it expects an interpreter at
+`/lib64` that NixOS does not have, and labtrack opens Wayland, xkbcommon and Vulkan by name while
+running, which a foreign binary has no way to find. The flake builds from source and wraps the
+result so that it does. Expect the first build to take a while — GPUI is large.
+
+Only releases that contain this flake can be run that way, so 0.13.0 is the earliest. The flake
+takes its version from `Cargo.toml`, the same file the build workflow checks against the tag, so a
+release and the flake cannot disagree about what they are: `nix run …/v0.13.0` and the 0.13.0
+download are one thing built two ways, not two things to keep in step.
+
 ## Build and run
 
 Needs [Rust](https://rustup.rs) (the version in `rust-toolchain.toml` is installed by itself). On Windows also the

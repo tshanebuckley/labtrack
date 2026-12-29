@@ -281,6 +281,15 @@ half minute, since this is read while the window draws, and only while a graph i
 
 The times are set in Settings, a step at a time, named as the lab names them.
 
+### The lab's defaults
+
+A lab shares one set of defaults for the dropdowns and the fields people fill in most, and they live
+on the server so that they are the lab's rather than each laptop's. A laptop keeps its own copy to
+work from when the server cannot be reached, and a person's own preferences stay local: the group's
+defaults are what a new person inherits, not what overrides somebody's own choice.
+
+Not built yet.
+
 ### Not built yet
 
 - The app holds a `Server`, not the `Worker` that exists for the purpose. With writing server-first

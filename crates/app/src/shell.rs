@@ -80,6 +80,8 @@ pub struct Shell {
     /// The wells chosen on the selected plate.
     pub wells: BTreeSet<String>,
     pub initials: Entity<InputState>,
+    /// Their name in full, which every entry they write carries.
+    pub full_name: Entity<InputState>,
     /// Tracking and Samples: active studies, or completed ones.
     pub studies: Studies,
     pub find_track: Entity<InputState>,
@@ -118,6 +120,7 @@ pub struct Shell {
 impl Shell {
     pub fn new(store: Store, lib: Library, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let initials = text_input(&store.get("initials").unwrap_or_default(), "e.g. SB", window, cx);
+        let full_name = text_input(&store.get("name").unwrap_or_default(), "e.g. Shane Buckley", window, cx);
         let find_track = text_input("", "Find", window, cx);
         let server = crate::settings::ServerFields::new(&store, window, cx);
         // Pick the server up again on opening, so a lab that uses one does not have to be told to.
@@ -138,10 +141,18 @@ impl Shell {
         let find_sample = text_input("", "Find a code, condition, place…", window, cx);
         let (filter, search) = (GraphFilter::new(window, cx), Search::new(window, cx));
         let mut subscriptions = vec![
+            cx.observe(&full_name, |this, state, cx| {
+                let now = state.read(cx).value().to_string();
+                if this.store.get("name").unwrap_or_default() != now {
+                    let _ = this.store.set("name", now.trim());
+                }
+            }),
             cx.observe(&initials, |this, state, cx| {
                 let now = value(&state, cx);
                 if this.store.get("initials").unwrap_or_default() != now {
-                    let _ = this.store.set("initials", &now); // (a convenience: each entry has its own)
+                    // Kept in capitals, so every form seeds from something already right and nobody
+                    // watches their own initials change under them when the entry is saved.
+                    let _ = this.store.set("initials", &labtrack_core::event::initials(&now)); // (a convenience: each entry has its own)
                 }
             }),
             cx.observe(&find_track, |_, _, cx| cx.notify()),
@@ -176,6 +187,7 @@ impl Shell {
             node,
             wells: BTreeSet::new(),
             initials,
+            full_name,
             studies: Studies::Active,
             find_track,
             graph_kind: None,
@@ -383,6 +395,8 @@ impl Shell {
             .child(div().flex_1())
             .child(faint(cx).px_1().child("Your initials"))
             .child(Input::new(&self.initials).id("initials"))
+            .child(faint(cx).px_1().pt_1().child("Your name"))
+            .child(Input::new(&self.full_name).id("full-name"))
     }
 }
 

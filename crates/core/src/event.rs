@@ -22,6 +22,21 @@ pub struct Event {
     pub at: Option<DateTime<FixedOffset>>,
     /// Initials.
     pub by: String,
+    /// Who that is, in full, as they were known when this was recorded.
+    ///
+    /// Called `by_name` and not `name` because the action is flattened into this same object and
+    /// several actions have a `name` of their own — what a condition is called, what a graph is
+    /// called. Sharing the key would not merely fail to load: an applied condition's name would be
+    /// read back as the person who applied it. Caught by a test, which is the only reason this
+    /// reads the way it does.
+    ///
+    /// Initials are what a bench is labelled with and what everybody uses, but two people share a
+    /// pair of initials often enough, and somebody reading the record in five years will not know
+    /// whose they were. Kept on the entry rather than looked up from a list of people, because a
+    /// list says who somebody is now and an entry should say who wrote it then. Entries made before
+    /// this existed have none, which is why it defaults.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by_name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
     pub recorded: DateTime<Utc>,
@@ -366,6 +381,15 @@ pub struct NewWell {
     pub count: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub coverslip: bool,
+}
+
+/// Initials as they are kept: trimmed, and in capitals.
+///
+/// Done where an entry becomes an event rather than in each form, so that no dialog, no correction
+/// and no import can get round it. Initials are what a colleague reads to see who did something,
+/// and "sb", "Sb" and "SB" being three different people is a problem that only grows with the log.
+pub fn initials(raw: &str) -> String {
+    raw.trim().to_uppercase()
 }
 
 impl Event {

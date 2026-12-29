@@ -70,13 +70,25 @@ nodes with their own timepoints is a prerequisite for the infection module, not 
 
 ## Still to settle
 
-**Integers in canonical base units, rather than floats.** Exact-by-default argues for storing
-volumes as whole nanolitres and masses as whole nanograms: 50 mL is 50,000,000 nL and a gram is
-10^9 ng, both comfortable in a 64-bit integer. Floats would accumulate error across a long medium
-history, and — the part that would actually bite — Rust, Python and .NET do not format floats
-identically, so the test vectors meant to keep the three bindings honest would start failing on the
-last decimal place for no scientific reason. The cost is that every unit must be exactly
-representable in the base unit, which rules out thirds of a microlitre.
+### Settled since
+
+**Whole numbers of a small base unit, and the decimals are a setting.** Volumes are kept as whole
+nanolitres and masses as whole nanograms: 50 mL is 50,000,000 nL and a gram is 10^9 ng, both
+comfortable in a 64-bit integer, and a nanolitre is six decimal places on a microlitre — past any
+pipette in the building. How many decimals are *shown and asked for* is configuration, so a lab
+sets what is meaningful to it without that choice reaching the arithmetic.
+
+Kept out of floats on purpose. They accumulate error across a long medium history, and — the part
+that would actually bite — Rust, Python and .NET do not format floats identically, so the test
+vectors meant to keep the three bindings honest would start failing on a last decimal place for no
+scientific reason.
+
+**A medium change assumes all of it went.** That is what people do, and asking for a number nobody
+measured would mean the entry is either wrong or not made at all. A removal amount can be given
+where it was actually measured, so a partial change is recordable without the usual case demanding
+arithmetic.
+
+### Still open
 
 **Which kinds, and their canonical units.** Volume (nL), mass (ng), amount (pmol), count, and a
 concentration that carries its kind — molar, mass-per-volume, fold, percent — converting only where
@@ -95,7 +107,3 @@ this codebase already has and the least disruptive, but it leaves one event mean
 new variant is cleaner to read and leaves `Applied` as the historical record it is. Either way old
 events must keep replaying unchanged.
 
-**What a medium change assumes.** Removing "all" the medium is not a number. Either a medium change
-records what was taken out, or complete aspiration is assumed and the next addition sets the volume.
-The second is what people actually do; the first is defensible. This decides how fiddly a medium
-change is to enter, which decides whether anyone does it properly.

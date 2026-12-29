@@ -318,6 +318,9 @@ impl Track {
                 track: self.id,
                 date: p.due.date,
                 at: p.due.at,
+                // A plan is shown as an event but was never recorded as one, so there is nobody to
+                // name: whoever carries it out signs the entry that does.
+                by_name: String::new(),
                 by: p.by.clone(),
                 note: p.note.clone(),
                 recorded: Default::default(),

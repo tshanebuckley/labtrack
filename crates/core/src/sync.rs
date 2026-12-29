@@ -297,7 +297,10 @@ pub fn settle(store: &mut Store, clash: &Clash, keep: Keep, by: &str) -> Result<
             track: clash.track,
             date: now.date_naive(),
             at: Some(now),
-            by: by.trim().into(),
+            by: crate::event::initials(by),
+            // Deciding a clash happens away from the settings this would come from, and the
+            // initials are what identifies the decision anyway.
+            by_name: String::new(),
             note: note.into(),
             recorded: Utc::now(),
             origin: store.origin,

@@ -39,6 +39,7 @@ fn entry(track: Uuid, by: &str) -> Event {
         date: Utc::now().date_naive(),
         at: None,
         by: by.into(),
+        by_name: String::new(),
         note: String::new(),
         recorded: Utc::now(),
         origin: Uuid::now_v7(),

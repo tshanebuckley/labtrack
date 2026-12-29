@@ -258,7 +258,11 @@ impl Store {
             track: draft.track,
             date: draft.at.date_naive(),
             at: Some(draft.at),
-            by: draft.by.trim().into(),
+            by: crate::event::initials(&draft.by),
+            // Taken from the settings here rather than carried through every form: there is one
+            // person at this laptop, and threading it through each dialog would mean the one
+            // dialog nobody updated writes entries with no name on them.
+            by_name: self.get("name").unwrap_or_default().trim().into(),
             note: draft.note.trim().into(),
             recorded: self.now(),
             origin: self.origin,
@@ -707,6 +711,109 @@ mod handing_over {
         make::start(s, lib, entry(), Start { kind: "culture".into(), name: "C".into(), day: None, about, vessels: vec![flask] }).unwrap()
     }
 
+    /// An entry carries who wrote it, in full, taken from the settings as it is recorded.
+    #[test]
+    fn an_entry_says_who_wrote_it() {
+        let (_tmp, mut s, lib, _stand) = lab();
+        s.set("name", "Shane Buckley").unwrap();
+        let t = a_graph(&mut s, &lib);
+        let draft = Draft {
+            track: t,
+            at: chrono::Local::now().fixed_offset(),
+            by: "sb".into(),
+            note: String::new(),
+            plan: None,
+            action: Action::Noted { targets: vec![] },
+        };
+        let id = s.record(draft).unwrap();
+        let wrote = s.track(t).unwrap().events.iter().find(|e| e.id == id).unwrap().clone();
+        assert_eq!((wrote.by.as_str(), wrote.by_name.as_str()), ("SB", "Shane Buckley"));
+    }
+
+    /// An action with a name of its own and the person's name both survive a round trip.
+    ///
+    /// The action is flattened into the same object as the entry, so a field called `name` on both
+    /// would share one key: the condition's name would come back as the person's, or the entry
+    /// would refuse to load. This is why the person's is `by_name`.
+    #[test]
+    fn a_condition_s_name_and_the_person_s_name_do_not_collide() {
+        let event = Event {
+            id: Uuid::now_v7(),
+            track: Uuid::now_v7(),
+            date: chrono::Local::now().date_naive(),
+            at: None,
+            by: "SB".into(),
+            by_name: "Shane Buckley".into(),
+            note: String::new(),
+            recorded: Utc::now(),
+            origin: Uuid::now_v7(),
+            plan: None,
+            action: Action::Applied {
+                condition: "medium".into(),
+                name: "DMEM + 10% FBS".into(),
+                record: Default::default(),
+                text: String::new(),
+                detail: String::new(),
+                replaces: true,
+                stain: false,
+                targets: vec![],
+            },
+        };
+        let written = serde_json::to_string(&event).unwrap();
+        let read: Event = serde_json::from_str(&written).expect("it reads back");
+        assert_eq!(read.by_name, "Shane Buckley", "the person's name is the person's");
+        match read.action {
+            Action::Applied { name, .. } => assert_eq!(name, "DMEM + 10% FBS", "and the medium's is the medium's"),
+            other => panic!("came back as something else: {other:?}"),
+        }
+    }
+
+    /// An entry written before names existed still loads.
+    ///
+    /// Adding a field without a default is how the store was once made unreadable — "not readable:
+    /// missing field" on every graph, from one line. Every lab's entries predate this field, so
+    /// this is the test that says so rather than a comment hoping somebody reads it.
+    #[test]
+    fn entries_written_before_names_existed_still_load() {
+        // The shape as it is actually written to disk: the action is flattened and tagged, so its
+        // own keys sit beside the entry's. Taken from what the serialiser produces, not written by
+        // hand — guessing it is how the first version of this test failed.
+        let old = r#"{
+            "id": "0193d1e0-0000-7000-8000-000000000001",
+            "track": "0193d1e0-0000-7000-8000-000000000002",
+            "date": "2026-06-01",
+            "by": "SB",
+            "recorded": "2026-06-01T09:00:00Z",
+            "origin": "0193d1e0-0000-7000-8000-000000000003",
+            "action": "noted",
+            "targets": []
+        }"#;
+        let event: Event = serde_json::from_str(old).expect("an entry from before this field still reads");
+        assert_eq!(event.by, "SB");
+        assert_eq!(event.by_name, "", "with no name, rather than refusing to load");
+    }
+
+    /// Initials are kept in capitals however they were typed.
+    ///
+    /// Through the one place an entry becomes an event, so this covers every form and every
+    /// correction rather than the one dialog somebody remembered to change.
+    #[test]
+    fn initials_are_kept_in_capitals() {
+        let (_tmp, mut s, lib, _stand) = lab();
+        let t = a_graph(&mut s, &lib);
+        let draft = Draft {
+            track: t,
+            at: chrono::Local::now().fixed_offset(),
+            by: "  sb ".into(),
+            note: String::new(),
+            plan: None,
+            action: Action::Noted { targets: vec![] },
+        };
+        let id = s.record(draft).unwrap();
+        let kept = s.track(t).unwrap().events.iter().find(|e| e.id == id).unwrap().by.clone();
+        assert_eq!(kept, "SB", "typed in lower case, kept in capitals and trimmed");
+    }
+
     /// A laptop whose clock is wrong would otherwise file a day's work on the wrong day, and
     /// nothing in the record would say so.
     #[test]
@@ -803,6 +910,7 @@ mod handing_over {
             date: chrono::Local::now().date_naive(),
             at: Some(entry().at),
             by: "SB".into(),
+            by_name: String::new(),
             note: String::new(),
             recorded: Utc::now(),
             origin: s.origin,

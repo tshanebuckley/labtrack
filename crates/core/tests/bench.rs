@@ -452,12 +452,17 @@ fn labels_for_labelforge_hold_every_detail() {
     assert_eq!((&hsv.record["time"], &hsv.record["time_unit"]), (&json!("4"), &json!("days post infection")));
     assert_eq!(slide.stains[0].record["sections"].as_array().unwrap().len(), 3);
     let of = |k: &str| slide.details.get(k).map(String::as_str);
-    assert_eq!((of("Section thickness"), of("Fixative"), of("From")), (Some("20 µm"), Some("4% PFA"), Some("BL-0002")));
+    assert_eq!((of("Section thickness"), of("Fixative")), (Some("20 µm"), Some("4% PFA")));
+    assert_eq!(slide.made_from.iter().map(|f| f.named()).collect::<Vec<_>>(), ["BL-0002"]);
+    assert!(of("From").is_none(), "lineage is a field now, not a line of text in the details");
     assert_eq!(slide.place.as_ref().unwrap().box_name, "Slides 11");
     // It reads back whole, from as many codes as it takes.
     let tubes = find(&["RL-0001", "RL-0002", "RL-0003", "RL-0004", "RL-0005", "RL-0006", "PL-0001", "FV-0001", "FX-0002", "BL-0001"]);
     let doc = share::labels(&tubes, &lib).unwrap();
-    assert_eq!(doc.items[4].details["From"], "P-0001 A5");
+    // A well is its own field, so a code with a space in it could not be read as one.
+    let from = &doc.items[4].made_from;
+    assert_eq!((from[0].code.as_str(), from[0].well.as_deref()), ("P-0001", Some("A5")));
+    assert_eq!(from[0].named(), "P-0001 A5");
     let codes = doc.codes().unwrap();
     let mut parts = labdomain::Parts::default();
     let back = codes.iter().map(|c| parts.add(labdomain::Doc::read(c).unwrap())).last().unwrap().unwrap();

@@ -78,7 +78,6 @@ fn item(t: &Track, n: &Node, what: &str, lib: &Library) -> Item {
         details.push(("Passage".into(), p.to_string()));
     }
     details.retain(|(_, v)| collected.is_none_or(|c| *v != c.to_string())); // (it has its own place)
-    details.push(("From".into(), n.from.iter().map(|s| t.code(&s.target)).collect::<Vec<_>>().join(", ")));
     let exposures = n.exposures();
     let share = |stain: bool| exposures.iter().filter(|x| x.stain == stain).map(|x| exposure(x, end, lib)).collect();
     Item {
@@ -91,6 +90,18 @@ fn item(t: &Track, n: &Node, what: &str, lib: &Library) -> Item {
         collected: collected.map(|d| d.to_string()),
         fixed: fixation.map(|f| when(f.created)),
         made: Some(when(n.created)),
+        // What it was made from, by code. This was a line of text in `details` named "From": the
+        // codes joined with commas, and a well joined to its code with a space, so a reader given
+        // "P-0001 A5" could not tell a well from a code containing a space. Nothing reads that key.
+        made_from: n
+            .from
+            .iter()
+            .map(|s| labdomain::Source {
+                code: t.node(s.target.node).map_or_else(String::new, |was| was.code.clone()),
+                well: s.target.well.clone(),
+                taken: s.taken,
+            })
+            .collect(),
         count: n.count(),
         exposures: share(false),
         stains: share(true),

@@ -80,6 +80,9 @@ pub struct Item {
     pub fixed: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub made: Option<String>,
+    /// What it was made from, by code. Empty: nothing recorded, which is not the same as nothing.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub made_from: Vec<Source>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -90,6 +93,34 @@ pub struct Item {
     pub place: Option<Place>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub details: BTreeMap<String, String>,
+}
+
+/// One of the things an item was made from.
+///
+/// It names a code, not an id: a code is what is written on the tube and what a scan resolves, and
+/// it is the only name two programs share. `well` picks one well of a plate that carries one code.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Source {
+    /// The code written on it: `P-0001`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub code: String,
+    /// Which well of it, where the code is a plate's: `A5`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub well: Option<String>,
+    /// How many were taken, where they are counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taken: Option<u32>,
+}
+
+impl Source {
+    /// What to print: the code, and the well where there is one.
+    pub fn named(&self) -> String {
+        match &self.well {
+            Some(w) => format!("{} {w}", self.code),
+            None => self.code.clone(),
+        }
+    }
 }
 
 /// A condition something was under, or a stain. `record` is as LabelForge stores that condition's values.

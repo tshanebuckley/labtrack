@@ -46,6 +46,9 @@ pub trait Upstream: Send {
     /// the moment the network does.
     fn defaults(&mut self) -> Option<std::collections::BTreeMap<String, String>>;
 
+    /// Set one of the lab's defaults, for everybody. `false` where the server cannot be reached.
+    fn set_default(&mut self, key: &str, value: &str) -> bool;
+
     /// Hold a graph until that moment: check it out, or push back when it would lapse.
     ///
     /// The same thing either way, which is why it is one method. A graph cannot be checked out

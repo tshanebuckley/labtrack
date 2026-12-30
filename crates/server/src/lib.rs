@@ -663,6 +663,15 @@ impl labtrack_core::upstream::Upstream for Server {
         Server::defaults(self).ok()
     }
 
+    fn set_default(&mut self, key: &str, value: &str) -> bool {
+        // Nothing is not an answer: it takes the lab's away, so the field falls back to whatever
+        // the module file suggests rather than being answered with an empty string.
+        match value.is_empty() {
+            true => Server::forget_default(self, key).is_ok(),
+            false => Server::set_default(self, key, value).is_ok(),
+        }
+    }
+
     fn hold(&mut self, track: Uuid, until: DateTime<Utc>) -> Sent {
         match self.take(track, until.fixed_offset()) {
             Ok(_) => Sent::Taken,

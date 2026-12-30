@@ -85,6 +85,8 @@ pub struct Shell {
     /// ctrl-Z goes nowhere at all, which is exactly what it did the first time this was tried.
     focus: gpui::FocusHandle,
     focused_once: bool,
+    /// The questions the lab answers for itself: (`<condition>.<field>`, what to call it, the box).
+    pub lab: Vec<(String, String, Entity<InputState>)>,
     pub initials: Entity<InputState>,
     /// Their name in full, which every entry they write carries.
     pub full_name: Entity<InputState>,
@@ -184,7 +186,7 @@ impl Shell {
         let first = store.tracks().iter().find(|t| t.completed.is_none());
         let track = first.map(|t| t.id);
         let node = first.and_then(|t| t.nodes.first()).map(|n| n.id);
-        Self {
+        let mut shell = Self {
             store,
             lib: Rc::new(lib),
             folder,
@@ -194,6 +196,7 @@ impl Shell {
             wells: BTreeSet::new(),
             focus: cx.focus_handle(),
             focused_once: false,
+            lab: vec![],
             initials,
             full_name,
             studies: Studies::Active,
@@ -216,7 +219,11 @@ impl Shell {
             all_history: false,
             work,
             _subscriptions: subscriptions,
-        }
+        };
+        // The questions come from the library, which does not change while the app is open; the
+        // answers come from the server, refreshed whenever it is reached.
+        shell.lab_questions(window, cx);
+        shell
     }
 
     /// Keep a watch alive for as long as the shell is.

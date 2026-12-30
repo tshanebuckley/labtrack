@@ -238,6 +238,28 @@ impl Shell {
                                     )),
                             ),
                     )
+                    .child(
+                        part("What this lab fills in")
+                            .child(faint(cx).child(
+                                "The questions labtrack cannot answer and the lab can: which microscope, which reader, the kit you buy. Set once here and everybody has them, so nobody types the same name into every form on every machine. Somebody who works differently can answer on the form itself and theirs wins. Leave one empty to take the lab's away.",
+                            ))
+                            .child(match self.lab.is_empty() {
+                                true => faint(cx).child("Connect to the lab's server to set these.").into_any_element(),
+                                false => div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_3()
+                                    .items_end()
+                                    .children(self.lab.iter().map(|(key, label, state)| {
+                                        labelled(label.clone(), Input::new(state).id(SharedString::from(format!("lab-{key}"))), cx)
+                                            .w(px(190.))
+                                    }))
+                                    .child(Button::new("lab-keep").small().outline().label("Keep these for the lab").on_click(
+                                        cx.listener(|this, _, _window, cx| this.keep_lab_defaults(cx)),
+                                    ))
+                                    .into_any_element(),
+                            }),
+                    )
                     .child(part("GitHub").child(self.github_settings(cx)))
                     .child(
                         part("Library: what can be tracked and recorded")
@@ -467,6 +489,7 @@ impl Shell {
                 // What the lab fills in, while the server is there to ask. Kept afterwards, so the
                 // fields go on being filled in when it is not.
                 let _ = self.store.learn_defaults();
+                self.lab_questions(window, cx);
                 self.server_said = format!("Connected as {who}, from {computer}.");
                 // Anything written while there was no server goes now.
                 match self.store.push() {
@@ -510,6 +533,66 @@ impl Shell {
     }
 
     /// Keep the times as typed. Minutes, because that is how a person says them.
+    /// Build the boxes for what the lab answers: the questions labtrack has no answer for.
+    ///
+    /// A field with a default in its module file is one labtrack can answer; what is left is the
+    /// lab's own — the microscope on the bench, the kit they buy — and those are the ones worth
+    /// asking about. Only text: a dropdown already offers what there is to pick.
+    pub fn lab_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let theirs = self.store.group_defaults();
+        let mut asked: Vec<(String, String, String)> = vec![];
+        let mut add = |owner: &str, owner_name: &str, fields: &[labtrack_core::condition::Field]| {
+            for f in fields.iter().filter(|f| f.kind == labtrack_core::condition::FieldKind::Text && f.default.is_none()) {
+                asked.push((
+                    format!("{owner}.{}", f.key),
+                    format!("{owner_name}: {}", f.label.clone().unwrap_or_else(|| f.key.clone())),
+                    String::new(),
+                ));
+            }
+        };
+        for s in &self.lib.samples {
+            add(&s.id, &s.name, &s.fields);
+            add(&s.id, &s.name, &s.data);
+        }
+        for c in self.lib.applicable() {
+            add(&c.id, &c.name, &c.fields);
+        }
+        asked.sort();
+        asked.dedup_by(|a, b| a.0 == b.0);
+        self.lab = asked
+            .into_iter()
+            .map(|(key, label, _)| {
+                let now = theirs.get(&key).cloned().unwrap_or_default();
+                let state = crate::form::text_input(&now, "", window, cx);
+                (key, label, state)
+            })
+            .collect();
+    }
+
+    /// Keep what was typed as the lab's answers, for everybody.
+    pub fn keep_lab_defaults(&mut self, cx: &mut Context<Self>) {
+        let typed: Vec<(String, String)> =
+            self.lab.iter().map(|(key, _, state)| (key.clone(), state.read(cx).value().trim().to_string())).collect();
+        let was = self.store.group_defaults();
+        let (mut kept, mut failed) = (0, 0);
+        for (key, value) in typed {
+            if was.get(&key).map(String::as_str).unwrap_or_default() == value {
+                continue;
+            }
+            let (condition, field) = key.split_once('.').unwrap_or((key.as_str(), ""));
+            match self.store.set_group_default(condition, field, &value) {
+                Ok(true) => kept += 1,
+                _ => failed += 1,
+            }
+        }
+        self.server_said = match (kept, failed) {
+            (0, 0) => "Nothing changed.".into(),
+            (n, 0) => format!("{n} kept for the lab."),
+            (_, _) => "The server could not be reached; nothing was changed for the lab.".into(),
+        };
+        cx.notify();
+    }
+
     pub fn keep_quiet_times(&mut self, cx: &mut Context<Self>) {
         let was = self.store.quiet();
         let now = quiet_from(&self.server, &was, cx);

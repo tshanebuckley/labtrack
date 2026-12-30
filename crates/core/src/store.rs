@@ -284,6 +284,18 @@ impl Store {
         self.get("group_defaults").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
     }
 
+    /// Set one of the lab's defaults, for everybody, and keep the new answer here too.
+    ///
+    /// An empty value takes it away, so a field goes back to whatever the module file suggests.
+    pub fn set_group_default(&mut self, condition: &str, field: &str, value: &str) -> Result<bool> {
+        let key = format!("{condition}.{field}");
+        let Some(up) = self.upstream.as_mut() else { return Ok(false) };
+        if !up.set_default(&key, value.trim()) {
+            return Ok(false);
+        }
+        self.learn_defaults()
+    }
+
     /// Ask the server what the lab fills in, and keep the answer. Quiet when it cannot be reached.
     pub fn learn_defaults(&mut self) -> Result<bool> {
         let Some(up) = self.upstream.as_mut() else { return Ok(false) };
@@ -792,6 +804,11 @@ mod handing_over {
         }
         fn defaults(&mut self) -> Option<std::collections::BTreeMap<String, String>> {
             Some(self.defaults.lock().unwrap().clone())
+        }
+
+        fn set_default(&mut self, key: &str, value: &str) -> bool {
+            self.defaults.lock().unwrap().insert(key.into(), value.into());
+            true
         }
 
         fn hold(&mut self, _track: Uuid, until: chrono::DateTime<Utc>) -> Sent {

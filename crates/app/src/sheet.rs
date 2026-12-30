@@ -838,7 +838,7 @@ impl Sheet {
                     return Err(Error::Rule("Say how many there are".into()));
                 };
                 let [target] = targets.as_slice() else { return Err(Error::Rule("Count one well at a time".into())) };
-                make::other(store, track, entry, Action::Counted { target: target.clone(), count })?;
+                make::count_again(store, track, entry, target, count)?;
                 format!("{}: {count}", self.about)
             }
             What::Store(_) => {

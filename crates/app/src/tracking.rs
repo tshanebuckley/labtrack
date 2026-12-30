@@ -45,10 +45,41 @@ struct Other {
 
 /// Where everything goes: what came from a node is one column on, at its height.
 fn place(t: &Track, runs: &[&Track], opened: &std::collections::HashSet<(Uuid, String, NaiveDate)>) -> (Vec<Card>, usize, f32) {
+    // Counting something again makes another node for the same dish, under the same code. On the
+    // graph they are one thing: one card showing the latest count, with the earlier ones in its
+    // history, rather than a column for every time somebody looked.
+    let mut root_of: HashMap<Uuid, Uuid> = HashMap::new();
+    let mut newest_of: HashMap<Uuid, Uuid> = HashMap::new();
+    for n in t.nodes.iter() {
+        let parent = n.from.first().map(|s| s.target.node);
+        let recount = parent.and_then(|p| t.node(p)).is_some_and(|p| p.code == n.code);
+        let root = match (recount, parent) {
+            (true, Some(p)) => root_of.get(&p).copied().unwrap_or(p),
+            _ => n.id,
+        };
+        root_of.insert(n.id, root);
+        // t.nodes is in the order things happened, so the last one seen is the latest count.
+        newest_of.insert(root, n.id);
+    }
+    // The card for a dish is its latest count. The earlier ones are in its history, where somebody
+    // looking at that dish will find them, rather than strung across the graph as a column each.
+    let shown = |id: Uuid| {
+        let root = root_of.get(&id).copied().unwrap_or(id);
+        newest_of.get(&root).copied().unwrap_or(id)
+    };
+    let stands_for = shown;
+
     let mut children: HashMap<Option<Uuid>, Vec<&Node>> = HashMap::new();
     // (What is done, and what is planned to come of it.)
     for n in t.nodes.iter().chain(t.ahead().nodes.iter().filter(|n| t.node(n.id).is_none())) {
-        children.entry(n.from.first().map(|s| s.target.node)).or_default().push(n);
+        // Only the latest count gets a card; the earlier ones are the same dish.
+        if stands_for(n.id) != n.id {
+            continue;
+        }
+        // Where it hangs is where the first of them hung: a later count came from the one before
+        // it, and that one has no card to hang from.
+        let began = root_of.get(&n.id).and_then(|r| t.node(*r)).unwrap_or(n);
+        children.entry(began.from.first().map(|s| stands_for(s.target.node))).or_default().push(n);
     }
     let mut cards: Vec<Card> = vec![];
     let (mut y, mut height) = (0., 0_f32);

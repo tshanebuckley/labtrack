@@ -39,6 +39,13 @@ pub trait Upstream: Send {
     /// own clock is all there is.
     fn now(&mut self) -> Option<chrono::DateTime<chrono::Utc>>;
 
+    /// What this lab fills in by default, keyed by `<condition>.<field>`.
+    ///
+    /// `None` where the server cannot be reached, which is not the same as the lab having none:
+    /// a laptop that has them from last time goes on using those rather than emptying every field
+    /// the moment the network does.
+    fn defaults(&mut self) -> Option<std::collections::BTreeMap<String, String>>;
+
     /// Hold a graph until that moment: check it out, or push back when it would lapse.
     ///
     /// The same thing either way, which is why it is one method. A graph cannot be checked out

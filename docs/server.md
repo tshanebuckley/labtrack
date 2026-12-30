@@ -283,12 +283,18 @@ The times are set in Settings, a step at a time, named as the lab names them.
 
 ### The lab's defaults
 
-A lab shares one set of defaults for the dropdowns and the fields people fill in most, and they live
-on the server so that they are the lab's rather than each laptop's. A laptop keeps its own copy to
-work from when the server cannot be reached, and a person's own preferences stay local: the group's
-defaults are what a new person inherits, not what overrides somebody's own choice.
+A lab shares one set of answers for the fields labtrack cannot sensibly fill in and the lab can —
+which microscope, which plate reader, the kit they buy. They live on the server, in `defaults`,
+keyed by the field they answer as `<condition>.<field>`, signed by whoever set them, taken from
+`current_user` like everything else here.
 
-Not built yet.
+A laptop learns them when it connects and keeps them, so the fields go on being filled in when the
+server cannot be reached: a microscope does not move because a cable did. What a person sets for
+themselves is kept on their own machine and wins over the lab's, and clearing it falls back to the
+lab's rather than to nothing. Last of all comes whatever the module file suggests, which is where
+labtrack's own defaults live.
+
+Nothing in the settings screen writes them yet; they are set through the server.
 
 ### Not built yet
 

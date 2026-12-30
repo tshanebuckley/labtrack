@@ -22,7 +22,8 @@ use uuid::Uuid;
 /// What the database is built of. Appended to, never rewritten, as labtrack's own migrations are.
 pub mod admin;
 
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
     -- The whole of it. Everything else is who is holding what, or what a graph was started with.
@@ -82,7 +83,21 @@ const MIGRATIONS: &[&str] = &["
                        PRIMARY KEY (track, module));
     CREATE TABLE templates (id TEXT NOT NULL, version INTEGER NOT NULL, body JSONB NOT NULL,
                             PRIMARY KEY (id, version));
-"];
+",
+    // A second migration rather than a line added to the first: a lab that is already running has
+    // the first one applied and will never run it again.
+    "
+    -- What this lab fills in, where labtrack has no sensible answer and the lab does: which
+    -- microscope, which plate reader, the kit they buy. Keyed by the field it fills in, as
+    -- `<condition>.<field>`, so a default is attached to the question rather than to a form.
+    CREATE TABLE defaults (
+        key    TEXT PRIMARY KEY,
+        value  TEXT NOT NULL,
+        set_by TEXT NOT NULL,
+        at     TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+",
+];
 
 /// The lock several labtracks starting at once wait on, so only one builds the database.
 const LOCK: i64 = 0x1ab_71ac_c01d;
@@ -420,6 +435,32 @@ impl Server {
 
     /// A statement straight to the server, for a person looking after it. Not a way around the
     /// lease: the triggers on `events` hold whatever is run here.
+    /// What this lab fills in by default, keyed by `<condition>.<field>`.
+    pub fn defaults(&mut self) -> Result<std::collections::BTreeMap<String, String>> {
+        let rows = self.with(|db| db.query("SELECT key, value FROM defaults", &[]))?;
+        Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+    }
+
+    /// Set one, over whatever was there, signed by whoever is connected.
+    pub fn set_default(&mut self, key: &str, value: &str) -> Result<()> {
+        let (key, value) = (key.to_string(), value.to_string());
+        self.with(move |db| {
+            db.execute(
+                "INSERT INTO defaults (key, value, set_by, at) VALUES ($1, $2, current_user::text, now())
+                 ON CONFLICT (key) DO UPDATE SET value = $2, set_by = current_user::text, at = now()",
+                &[&key, &value],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Take one away, so the field goes back to whatever labtrack itself suggests.
+    pub fn forget_default(&mut self, key: &str) -> Result<()> {
+        let key = key.to_string();
+        self.with(move |db| db.execute("DELETE FROM defaults WHERE key = $1", &[&key]))?;
+        Ok(())
+    }
+
     /// One value from one row, for the small questions: who am I, what time is it there.
     pub fn one<T: for<'a> postgres::types::FromSql<'a>>(&mut self, sql: &str) -> Result<T> {
         Ok(self.with(|db| db.query_one(sql, &[]))?.get(0))
@@ -616,6 +657,10 @@ impl labtrack_core::upstream::Upstream for Server {
 
     fn now(&mut self) -> Option<DateTime<Utc>> {
         self.with(|db| db.query_one("SELECT now()", &[])).ok().map(|r| r.get(0))
+    }
+
+    fn defaults(&mut self) -> Option<std::collections::BTreeMap<String, String>> {
+        Server::defaults(self).ok()
     }
 
     fn hold(&mut self, track: Uuid, until: DateTime<Utc>) -> Sent {

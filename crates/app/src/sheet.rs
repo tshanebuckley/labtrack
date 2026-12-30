@@ -491,7 +491,8 @@ impl Shell {
             }
             Ask::Apply => {
                 let Some(c) = lib.applicable().first().map(|c| (*c).clone()) else { return };
-                What::Apply { form: RecordForm::new(c.fields(), lib.clone(), window, cx), condition: c.id }
+                let fields = crate::form::with_defaults(c.fields(), &c.id, &self.store);
+                What::Apply { form: RecordForm::new(fields, lib.clone(), window, cx), condition: c.id }
             }
             Ask::Take(first) => {
                 let template = self.selected().and_then(|(t, _)| lib.template(&t.kind, t.template));
@@ -501,7 +502,12 @@ impl Shell {
                 }
                 let Some(sample) = choices.iter().find(|s| Some(&s.id) == first.as_ref()).or(choices.first()).cloned() else { return };
                 What::Take {
-                    form: RecordForm::new(sample.fields.clone(), lib.clone(), window, cx),
+                    form: RecordForm::new(
+                        crate::form::with_defaults(sample.fields.clone(), &sample.id, &self.store),
+                        lib.clone(),
+                        window,
+                        cx,
+                    ),
                     count: text_input("", "", window, cx),
                     copies: text_input("1", "", window, cx),
                     label: text_input("", "", window, cx),

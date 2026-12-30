@@ -502,11 +502,24 @@ fn a_migration_run_by_an_ordinary_member_still_belongs_to_the_lab() {
         let inside = admin::with_database(&as_admin, "labtrack_later_test");
         // Wipe it, as the lab, so that opening labtrack has the whole migration to run again.
         let mut as_lab = Server::open(&inside, "wiping").unwrap();
+        // Whatever is actually there, rather than a list written by hand: a list drifts the day
+        // somebody adds a table, and then this test fails for a reason that has nothing to do with
+        // what it is checking.
         as_lab
             .outside_a_transaction(
                 "SET ROLE a_later_lab;
-                 DROP TABLE IF EXISTS events, leases, meta, pins, templates, schema_version CASCADE;
-                 DROP FUNCTION IF EXISTS events_keep, events_leased CASCADE;",
+                 DO $$
+                 DECLARE r record;
+                 BEGIN
+                     FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
+                         EXECUTE 'DROP TABLE IF EXISTS public.' || quote_ident(r.tablename) || ' CASCADE';
+                     END LOOP;
+                     FOR r IN SELECT p.proname, pg_get_function_identity_arguments(p.oid) AS args
+                              FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                              WHERE n.nspname = 'public' LOOP
+                         EXECUTE 'DROP FUNCTION IF EXISTS public.' || quote_ident(r.proname) || '(' || r.args || ') CASCADE';
+                     END LOOP;
+                 END $$;",
             )
             .unwrap();
         drop(as_lab);
@@ -564,4 +577,36 @@ fn a_database_made_by_hand_is_handed_to_the_lab() {
     assert!(made.database_was_there, "it was there before set-up ran");
     assert!(made.database_handed_over, "and it had to be handed to the lab");
     assert_eq!(made.tables_belong_to, "a_byhand_lab", "so the tables belong to the lab, not the administrator");
+}
+
+/// What one person sets as the lab's default, another person's labtrack picks up.
+///
+/// The point of putting these on the server rather than in each laptop's settings: one lab has one
+/// microscope, and nobody should type its name into every form on every machine.
+#[test]
+fn what_the_lab_fills_in_reaches_everybody() {
+    let Some(base) = base() else { return };
+    let Some(mut sb) = open_as("sb", "bench-1") else { return };
+    let Some(mut ld) = open_as("ld", "bench-2") else { return };
+
+    sb.set_default("imaging.microscope", "Zeiss LSM 980").unwrap();
+    sb.set_default("qpcr_run.instrument", "QuantStudio 5").unwrap();
+    let theirs = ld.defaults().unwrap();
+    assert_eq!(theirs.get("imaging.microscope").map(String::as_str), Some("Zeiss LSM 980"));
+    assert_eq!(theirs.get("qpcr_run.instrument").map(String::as_str), Some("QuantStudio 5"));
+
+    // Changed by somebody else, and it is the new answer rather than a second one.
+    ld.set_default("imaging.microscope", "Leica SP8").unwrap();
+    let after = sb.defaults().unwrap();
+    assert_eq!(after.get("imaging.microscope").map(String::as_str), Some("Leica SP8"));
+    assert_eq!(after.len(), theirs.len(), "changed, not added to");
+
+    // Who set it is the role that was signed in, not anything the client said it was.
+    let who: String = sb.one("SELECT set_by FROM defaults WHERE key = 'imaging.microscope'").unwrap();
+    assert_eq!(who, "ld", "signed by whoever actually set it");
+
+    sb.forget_default("imaging.microscope").unwrap();
+    sb.forget_default("qpcr_run.instrument").unwrap();
+    assert!(!ld.defaults().unwrap().contains_key("imaging.microscope"), "and one can be taken away again");
+    let _ = base;
 }

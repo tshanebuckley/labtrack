@@ -93,6 +93,28 @@ pub struct RecordForm {
     depth: usize,
 }
 
+/// The fields of a condition, carrying what this person or this lab fills in for them.
+///
+/// Put on the fields rather than threaded through the form, because a field already knows how to
+/// start from a default and there is one place that builds them. The order is this person's own
+/// answer, then the lab's from the server, then whatever the module file suggests — most specific
+/// first, so nobody's own choice is overruled by the lab's.
+pub fn with_defaults(
+    fields: Vec<labtrack_core::condition::Field>,
+    condition: &str,
+    store: &labtrack_core::store::Store,
+) -> Vec<labtrack_core::condition::Field> {
+    fields
+        .into_iter()
+        .map(|mut f| {
+            if let Some(theirs) = store.default_for(condition, &f.key) {
+                f.default = Some(theirs);
+            }
+            f
+        })
+        .collect()
+}
+
 /// What a date field's default means: a date as written, or `today`.
 ///
 /// Dates ignored their default until now, which left the one date worth defaulting — the day

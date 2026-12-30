@@ -220,6 +220,12 @@ impl Store {
     pub fn get(&self, key: &str) -> Option<String> {
         self.db.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional().ok().flatten()
     }
+    /// Forget one, so whatever answers it next does so from further down.
+    pub fn forget(&self, key: &str) -> Result<()> {
+        self.db.execute("DELETE FROM meta WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
     pub fn set(&self, key: &str, value: &str) -> Result<()> {
         self.db.execute("INSERT INTO meta VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2", [key, value])?;
         Ok(())
@@ -243,6 +249,41 @@ impl Store {
         let used = self.tracks.iter().flat_map(|t| &t.events).flat_map(|e| e.action.new_nodes()).filter_map(|n| number(&n.code));
         let last = used.max().unwrap_or(0) as usize;
         (1..=n).map(|i| format!("{prefix}-{tag}{:04}", last + i)).collect()
+    }
+
+    /// What the lab fills in by default, kept from the last time the server was reachable.
+    ///
+    /// Kept rather than asked for each time, so that a laptop away from the lab goes on filling in
+    /// the same fields it did yesterday. A field is a question, and the answer to "which
+    /// microscope" does not change because the network did.
+    pub fn group_defaults(&self) -> std::collections::BTreeMap<String, String> {
+        self.get("group_defaults").and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    /// Ask the server what the lab fills in, and keep the answer. Quiet when it cannot be reached.
+    pub fn learn_defaults(&mut self) -> Result<bool> {
+        let Some(up) = self.upstream.as_mut() else { return Ok(false) };
+        let Some(theirs) = up.defaults() else { return Ok(false) };
+        self.set("group_defaults", &serde_json::to_string(&theirs)?)?;
+        Ok(true)
+    }
+
+    /// What a field should start as: this person's own answer, else the lab's, else nothing.
+    ///
+    /// What labtrack itself suggests is not here. That lives in the module file beside the field it
+    /// belongs to, and is the last thing tried, by whoever draws the form.
+    pub fn default_for(&self, condition: &str, field: &str) -> Option<String> {
+        let key = format!("{condition}.{field}");
+        self.get(&format!("default.{key}")).or_else(|| self.group_defaults().get(&key).cloned()).filter(|v| !v.is_empty())
+    }
+
+    /// Keep this person's own answer to one field, or drop it to fall back to the lab's.
+    pub fn keep_default(&mut self, condition: &str, field: &str, value: &str) -> Result<()> {
+        let key = format!("default.{condition}.{field}");
+        match value.trim().is_empty() {
+            true => self.forget(&key),
+            false => self.set(&key, value.trim()),
+        }
     }
 
     /// Record one entry, or refuse it with nothing changed.
@@ -645,6 +686,8 @@ mod handing_over {
         clock: Arc<Mutex<Option<chrono::DateTime<Utc>>>>,
         /// When the graph it holds would lapse, as last asked.
         held: Arc<Mutex<Option<chrono::DateTime<Utc>>>>,
+        /// What the lab fills in by default.
+        defaults: Arc<Mutex<std::collections::BTreeMap<String, String>>>,
     }
     impl Stand {
         fn new() -> Self {
@@ -653,6 +696,7 @@ mod handing_over {
                 got: Arc::new(Mutex::new(vec![])),
                 clock: Arc::new(Mutex::new(None)),
                 held: Arc::new(Mutex::new(None)),
+                defaults: Arc::new(Mutex::new(Default::default())),
             }
         }
         fn set(&self, how: Sent) {
@@ -660,6 +704,9 @@ mod handing_over {
         }
         fn got(&self) -> Vec<Uuid> {
             self.got.lock().unwrap().clone()
+        }
+        fn fills_in(&self, key: &str, value: &str) {
+            self.defaults.lock().unwrap().insert(key.into(), value.into());
         }
     }
     impl Upstream for Stand {
@@ -675,6 +722,10 @@ mod handing_over {
                 until: until.fixed_offset(),
             })
         }
+        fn defaults(&mut self) -> Option<std::collections::BTreeMap<String, String>> {
+            Some(self.defaults.lock().unwrap().clone())
+        }
+
         fn hold(&mut self, _track: Uuid, until: chrono::DateTime<Utc>) -> Sent {
             *self.held.lock().unwrap() = Some(until);
             self.how.lock().unwrap().clone()
@@ -791,6 +842,33 @@ mod handing_over {
         let event: Event = serde_json::from_str(old).expect("an entry from before this field still reads");
         assert_eq!(event.by, "SB");
         assert_eq!(event.by_name, "", "with no name, rather than refusing to load");
+    }
+
+    /// A person's own answer wins over the lab's, and the lab's outlasts the network.
+    #[test]
+    fn what_a_field_starts_as() {
+        let (_tmp, mut s, _lib, stand) = lab();
+        stand.fills_in("imaging.microscope", "Zeiss LSM 980");
+        stand.fills_in("imaging.files", "\\\\store\\imaging");
+
+        assert!(s.learn_defaults().unwrap(), "the lab's answers come down when the server is there");
+        assert_eq!(s.default_for("imaging", "microscope").as_deref(), Some("Zeiss LSM 980"));
+
+        // Somebody who uses the other microscope says so, for themselves only.
+        s.keep_default("imaging", "microscope", "Leica SP8").unwrap();
+        assert_eq!(s.default_for("imaging", "microscope").as_deref(), Some("Leica SP8"), "their own answer wins");
+        assert_eq!(s.default_for("imaging", "files").as_deref(), Some("\\\\store\\imaging"), "the rest is still the lab's");
+
+        // The network goes. What the lab fills in is still known, because a microscope does not
+        // move when a cable does.
+        s.serves(None);
+        assert!(!s.learn_defaults().unwrap(), "nothing to ask");
+        assert_eq!(s.default_for("imaging", "files").as_deref(), Some("\\\\store\\imaging"));
+
+        // And a person can go back to whatever the lab says.
+        s.keep_default("imaging", "microscope", "  ").unwrap();
+        assert_eq!(s.default_for("imaging", "microscope").as_deref(), Some("Zeiss LSM 980"));
+        assert_eq!(s.default_for("imaging", "nothing_set_here"), None);
     }
 
     /// Initials are kept in capitals however they were typed.

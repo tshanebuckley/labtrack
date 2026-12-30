@@ -464,6 +464,9 @@ impl Shell {
                 let who = server.holder.clone();
                 self.store.serves(Some(Box::new(server)));
                 self.remember_server(cx);
+                // What the lab fills in, while the server is there to ask. Kept afterwards, so the
+                // fields go on being filled in when it is not.
+                let _ = self.store.learn_defaults();
                 self.server_said = format!("Connected as {who}, from {computer}.");
                 // Anything written while there was no server goes now.
                 match self.store.push() {

@@ -200,6 +200,9 @@ pub fn says(t: &Track, e: &crate::event::Event) -> String {
             format!("Withdrawn: {} from {}", what.unwrap_or_default(), places(targets))
         }
         Action::Counted { target, count } => format!("Counted {count} in {}", places(std::slice::from_ref(target))),
+        Action::Recounted { from, node } => {
+            format!("Counted {} in {}", node.count.unwrap_or(0), places(std::slice::from_ref(from)))
+        }
         Action::Planned { due, step } => {
             let step = crate::event::Event { action: (**step).clone(), ..e.clone() };
             format!("Planned for {}: {}", When::from(*due), says(t.ahead(), &step))

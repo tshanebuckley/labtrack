@@ -217,9 +217,21 @@ pub enum Action {
         targets: Vec<Target>,
     },
     /// Counted again: this many are there.
+    ///
+    /// Kept as it was. Entries recorded before counting made a node of its own replay through here
+    /// and must go on meaning what they meant.
     Counted {
         target: Target,
         count: u32,
+    },
+    /// Counted again, as a thing in its own right: the same vessel at the moment it was counted.
+    ///
+    /// The node carries the same code, because the dish on the bench still says what it says and
+    /// LabelForge printed that label. What tells two of them apart is when each was made, which is
+    /// on the node already.
+    Recounted {
+        from: Target,
+        node: NewNode,
     },
     Stored {
         nodes: Vec<Uuid>,
@@ -402,6 +414,7 @@ impl Action {
     pub fn new_nodes(&self) -> &[NewNode] {
         match self {
             Action::TrackStarted { nodes, .. } | Action::Derived { nodes, .. } => nodes,
+            Action::Recounted { node, .. } => std::slice::from_ref(node),
             Action::Planned { step, .. } => step.new_nodes(),
             _ => &[],
         }

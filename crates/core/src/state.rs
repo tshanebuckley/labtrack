@@ -427,6 +427,7 @@ impl Track {
             | Action::Discarded { targets }
             | Action::Noted { targets } => of(targets),
             Action::Counted { target, .. } => vec![target.node],
+            Action::Recounted { from, node } => vec![from.node, node.id],
             Action::Stored { nodes, .. } => nodes.clone(),
             Action::Analysed { node, .. } | Action::Recorded { node, .. } => vec![*node],
             Action::Planned { step, .. } => self.concerned(step),
@@ -606,6 +607,20 @@ impl Track {
                 if *count == 0 {
                     spot.end(when, false);
                 }
+            }
+            Action::Recounted { from, node } => {
+                let name = self.code(from);
+                {
+                    let was = self.active(from)?;
+                    if was.count.is_none() {
+                        refuse!("nothing is counted in {name}");
+                    }
+                    // The one that was counted is over: what it became is the node this makes, which
+                    // carries the same code and a later moment. Not discarded — nothing was thrown
+                    // away, it was looked at again.
+                    was.end(when, false);
+                }
+                self.add(node, e)?;
             }
             Action::Stored { nodes, location, place } => {
                 for id in nodes {

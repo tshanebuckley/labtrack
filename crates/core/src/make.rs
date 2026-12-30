@@ -554,6 +554,38 @@ fn applied(
 }
 
 /// Withdraw, count, discard, note, reopen.
+/// Count something again, as a thing in its own right at the moment it was counted.
+///
+/// The new node carries the same code as the one it follows: the dish on the bench still says what
+/// it says, and a label printed for it is still true. What tells the two apart is when each was
+/// made. The one counted before it is over — not discarded, since nothing was thrown away; it was
+/// looked at again, and what it is now is this.
+pub fn count_again(store: &mut Store, track: Uuid, entry: Entry, target: &crate::event::Target, count: u32) -> Result<Uuid> {
+    let known = known(store, track)?;
+    let Some(was) = known.node(target.node) else { refuse!("what was counted isn't there") };
+    if was.spot(target.well.as_deref()).is_none_or(|s| s.count.is_none()) {
+        refuse!("nothing is counted in {}", was.code);
+    }
+    let node = crate::event::NewNode {
+        id: Uuid::now_v7(),
+        code: was.code.clone(),
+        class: was.class,
+        kind: was.kind.clone(),
+        kind_name: was.kind_name.clone(),
+        version: was.version,
+        label: was.label.clone(),
+        from: vec![crate::event::Source { target: target.clone(), taken: None }],
+        inputs: was.inputs.clone(),
+        count: Some(count),
+        wells: vec![],
+        fields: was.fields.clone(),
+        passage: was.passage,
+        detail: was.detail.clone(),
+        fixes: was.fixes,
+    };
+    store.record(entry.draft(track, Action::Recounted { from: target.clone(), node }))
+}
+
 pub fn other(store: &mut Store, track: Uuid, entry: Entry, action: Action) -> Result<Uuid> {
     match &action {
         Action::Noted { .. } if entry.note.trim().is_empty() => refuse!("The note is empty"),

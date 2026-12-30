@@ -213,7 +213,14 @@ impl Store {
         let mut by_code: std::collections::BTreeMap<&str, Vec<(Uuid, Uuid)>> = Default::default();
         for t in &self.tracks {
             for n in &t.nodes {
-                by_code.entry(&n.code).or_default().push((t.id, n.id));
+                // Counting something again makes another node under the same code on purpose: the
+                // dish has not changed and its label is still right. Two of those are one sample,
+                // told apart by when each was made, so they are not the clash this looks for —
+                // which is two computers giving one code to two different samples.
+                let a_recount = n.from.iter().any(|s| t.node(s.target.node).is_some_and(|was| was.code == n.code));
+                if !a_recount {
+                    by_code.entry(&n.code).or_default().push((t.id, n.id));
+                }
             }
         }
         by_code.into_iter().filter(|(_, l)| l.len() > 1).map(|(c, l)| (c.to_string(), l)).collect()
@@ -950,6 +957,51 @@ mod handing_over {
 
         // What the bug did: keeping UTC's own offset puts it on the next day.
         assert_eq!(just_after_midnight_utc.fixed_offset().date_naive().to_string(), "2026-12-30");
+    }
+
+    /// Counting again makes a node of its own, at the moment it was counted.
+    ///
+    /// The code stays the same, because the dish on the bench does. The one counted before is over
+    /// without being discarded: nothing was thrown away, it was looked at again. And two of them
+    /// under one code are not the clash the duplicate check looks for, which is two computers
+    /// giving one code to two different samples.
+    #[test]
+    fn counting_again_makes_a_node_at_that_moment() {
+        let (_tmp, mut s, lib, _stand) = lab();
+        // An organoid graph, because counting is what those do: a flask culture counts nothing, so
+        // there would be nothing to count again.
+        let about = [
+            ("organoid_type".to_string(), serde_json::json!({"value": "Cortical"}).as_object().unwrap().clone()),
+            ("cell_line".to_string(), serde_json::json!({"value": "H9"}).as_object().unwrap().clone()),
+        ]
+        .into();
+        let dish = NewVessel { vessel: "dish_10cm".into(), count: Some(24), ..Default::default() };
+        let t = make::start(
+            &mut s,
+            &lib,
+            entry(),
+            Start { kind: "organoid".into(), name: "O".into(), day: Some(55), about, vessels: vec![dish] },
+        )
+        .unwrap();
+        let was = s.track(t).unwrap().nodes.first().unwrap().clone();
+        let target = crate::event::Target { node: was.id, well: None };
+
+        make::count_again(&mut s, t, entry(), &target, 17).unwrap();
+
+        let track = s.track(t).unwrap();
+        let now: Vec<_> = track.nodes.iter().filter(|n| n.code == was.code).collect();
+        assert_eq!(now.len(), 2, "the one counted, and what it is now");
+        let newest = now.iter().max_by_key(|n| n.created).unwrap();
+        assert_eq!(newest.spot(None).and_then(|s| s.count), Some(17), "carrying the number counted");
+        assert!(newest.id != was.id, "a node of its own");
+        assert_eq!(newest.code, was.code, "under the same code, because the dish has not changed");
+
+        let before = track.node(was.id).unwrap();
+        assert!(!before.active(), "what was counted before is over");
+        let how = before.spot(None).and_then(|s| s.ended.clone());
+        assert!(how.is_some_and(|e| !e.discarded), "over, not thrown away");
+
+        assert!(s.duplicates().is_empty(), "two of them under one code is not a clash");
     }
 
     /// Undo takes back the last thing this session recorded, and then the one before.

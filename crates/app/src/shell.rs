@@ -79,6 +79,12 @@ pub struct Shell {
     pub node: Option<Uuid>,
     /// The wells chosen on the selected plate.
     pub wells: BTreeSet<String>,
+    /// The window's own focus, so a shortcut reaches the shell.
+    ///
+    /// GPUI sends an action up the focus tree, and a plain div is never in it: without this,
+    /// ctrl-Z goes nowhere at all, which is exactly what it did the first time this was tried.
+    focus: gpui::FocusHandle,
+    focused_once: bool,
     pub initials: Entity<InputState>,
     /// Their name in full, which every entry they write carries.
     pub full_name: Entity<InputState>,
@@ -186,6 +192,8 @@ impl Shell {
             track,
             node,
             wells: BTreeSet::new(),
+            focus: cx.focus_handle(),
+            focused_once: false,
             initials,
             full_name,
             studies: Studies::Active,
@@ -401,6 +409,34 @@ impl Shell {
 }
 
 impl Shell {
+    /// Take back the last thing recorded here, by button or by ctrl-Z.
+    ///
+    /// Only what this run of labtrack recorded, and never the start of a graph. What it did is
+    /// said out loud afterwards, because an undo that silently removes something from a lab's
+    /// record is worse than no undo: the person has to be able to see what went.
+    pub fn take_back(&mut self, _: &crate::TakeBack, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((track, event)) = self.store.last_of_mine() else {
+            self.say("There is nothing left to take back", window, cx);
+            return;
+        };
+        // Read before it goes, so the person is told what left rather than that something did.
+        let what = self
+            .store
+            .track(track)
+            .and_then(|t| t.events.iter().find(|e| e.id == event).map(|e| labtrack_core::report::says(t, e)))
+            .unwrap_or_default();
+        let by = self.store.get("initials").unwrap_or_default();
+        match self.store.take_back(&by) {
+            Ok(Some(_)) => {
+                self.after_status(track);
+                self.say(format!("Taken back: {what}"), window, cx);
+            }
+            Ok(None) => self.say("There is nothing left to take back", window, cx),
+            Err(e) => self.warn(format!("{e}"), window, cx),
+        }
+        cx.notify();
+    }
+
     /// Say to the server, now and then, that the graph on screen is still being worked on.
     ///
     /// Somebody counting a plate by eye writes nothing for an hour, and their lease would lapse
@@ -426,6 +462,13 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.keep_holding();
+        // Once, at the start: something has to hold focus for a shortcut to have anywhere to go,
+        // and after that whatever the person clicks into holds it and the action still comes up
+        // here on its way out.
+        if !self.focused_once {
+            self.focused_once = true;
+            window.focus(&self.focus, cx);
+        }
         let screen = match self.screen {
             Screen::Tracking => self.tracking(cx),
             Screen::Plates => self.plates(window, cx),
@@ -438,6 +481,10 @@ impl Render for Shell {
         div()
             .size_full()
             .flex()
+            .id("shell")
+            .track_focus(&self.focus)
+            .key_context("labtrack")
+            .on_action(cx.listener(Self::take_back))
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(self.nav(cx))

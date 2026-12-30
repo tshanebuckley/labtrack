@@ -97,7 +97,7 @@ fn borrow_the_terminal() {
 #[cfg(not(windows))]
 fn borrow_the_terminal() {}
 
-actions!(labtrack, [Quit]);
+actions!(labtrack, [Quit, TakeBack]);
 
 /// Where the lab's data is, unless --data says otherwise.
 fn default_folder() -> PathBuf {
@@ -159,7 +159,9 @@ fn main() {
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         look::theme(cx);
-        cx.bind_keys([KeyBinding::new(if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" }, Quit, None)]);
+        // Cmd on a Mac, Ctrl everywhere else, for the two shortcuts people expect to work.
+        let (quit, undo) = if cfg!(target_os = "macos") { ("cmd-q", "cmd-z") } else { ("ctrl-q", "ctrl-z") };
+        cx.bind_keys([KeyBinding::new(quit, Quit, None), KeyBinding::new(undo, TakeBack, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

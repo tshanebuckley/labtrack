@@ -513,7 +513,18 @@ impl Shell {
                                     .outline()
                                     .label("Export graph")
                                     .on_click(cx.listener(move |this, _, window, cx| this.export_graphs(Some(id), window, cx))),
-                            ),
+                            )
+                            // Only while there is something of this session's to take back, so the
+                            // button is never there to be refused.
+                            .when(self.store.last_of_mine().is_some(), |d| {
+                                d.child(
+                                    Button::new("take-back")
+                                        .small()
+                                        .ghost()
+                                        .label("Undo")
+                                        .on_click(cx.listener(|this, _, window, cx| this.take_back(&crate::TakeBack, window, cx))),
+                                )
+                            }),
                     )
                     .child(header)
                     .children(self.share_bar(t, cx))

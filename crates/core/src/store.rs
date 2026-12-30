@@ -9,6 +9,7 @@ use crate::event::{Action, Draft, Event};
 use crate::library::{Library, TrackKind};
 use crate::upstream::{Sent, Upstream};
 use crate::{Result, error::refuse, state::Track, tables};
+use chrono::Offset;
 use chrono::{Local, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -76,6 +77,21 @@ pub struct Store {
     /// Who holds which graph, as last asked, and when it was asked. Asking is a trip to the server,
     /// and this is read while drawing, so it is remembered for a while rather than asked each time.
     holders: std::collections::HashMap<Uuid, (Option<crate::lease::Lease>, std::time::Instant)>,
+    /// What this run of labtrack has recorded, oldest first: what undo reaches for.
+    ///
+    /// Only this session's, on purpose. An undo that silently takes back something from three weeks
+    /// ago, because it happened to be the newest entry in a graph somebody else was working in, is
+    /// not an undo — it is a trap on a keyboard shortcut.
+    mine: Vec<(Uuid, Uuid)>,
+}
+
+/// One instant, as it reads where that offset applies.
+///
+/// Its own function so the awkward case can be tested without waiting for an evening: an instant
+/// just after midnight in UTC is still yesterday for anybody west of it, and that is the day the
+/// entry belongs to.
+fn here(instant: chrono::DateTime<Utc>, offset: chrono::FixedOffset) -> chrono::DateTime<chrono::FixedOffset> {
+    instant.with_timezone(&offset)
 }
 
 /// Tracking graphs as a file: whole histories, to bring into another labtrack or a server.
@@ -145,6 +161,7 @@ impl Store {
             upstream: None,
             skew: chrono::Duration::zero(),
             holders: Default::default(),
+            mine: vec![],
         };
         tables::bring_up_to_date(&store.db, &store.tracks, &store.templates)?;
         Ok(store)
@@ -311,8 +328,43 @@ impl Store {
             action: draft.action,
         };
         let id = event.id;
-        self.add(event.track, vec![event])?;
+        let takeable = !matches!(event.action, Action::Voided { .. });
+        let track = event.track;
+        self.add(track, vec![event])?;
+        // A correction is not itself something to take back: undoing an undo is redo, which is a
+        // different thing and is not this.
+        if takeable {
+            self.mine.push((track, id));
+        }
         Ok(id)
+    }
+
+    /// The newest thing this session recorded that can still be taken back.
+    ///
+    /// Walks back past anything already corrected, so pressing undo twice takes back two entries
+    /// rather than meeting the same refusal twice.
+    pub fn last_of_mine(&self) -> Option<(Uuid, Uuid)> {
+        self.mine.iter().rev().copied().find(|(track, event)| match self.track(*track) {
+            Some(t) => match t.events.iter().find(|e| e.id == *event) {
+                // Starting a graph is not something undo offers to take back: it is refused, and a
+                // button that is there to be refused is worse than no button.
+                Some(e) => !t.voided.contains_key(event) && !matches!(e.action, Action::TrackStarted { .. }),
+                None => false,
+            },
+            None => false,
+        })
+    }
+
+    /// Take back the newest thing this session recorded.
+    ///
+    /// The reason is written for them. Everywhere else a correction has to say why, because
+    /// somebody reading the record in a year needs to know; here the answer is that it was taken
+    /// back moments after it was made, and saying so is more honest than an empty box.
+    pub fn take_back(&mut self, by: &str) -> Result<Option<Uuid>> {
+        let Some((track, event)) = self.last_of_mine() else { return Ok(None) };
+        self.void(track, event, by, "Taken back")?;
+        self.mine.retain(|(_, e)| *e != event);
+        Ok(Some(event))
     }
 
     /// Put an entry right: it stays readable, and no longer counts. Refused if later entries need it.
@@ -328,8 +380,7 @@ impl Store {
                 refuse!("A correction can't be corrected; record it again instead");
             }
         }
-        let draft =
-            Draft { track, at: self.now().fixed_offset(), by: by.into(), note: why.into(), plan: None, action: Action::Voided { event } };
+        let draft = Draft { track, at: self.now_here(), by: by.into(), note: why.into(), plan: None, action: Action::Voided { event } };
         self.record(draft)
             .map_err(|e| crate::Error::Rule(format!("It can't be taken back: {e}. If later entries depend on it, take those back first.")))
     }
@@ -513,6 +564,16 @@ impl Store {
     /// The time, in UTC, by the lab's clock where there is one.
     pub fn now(&self) -> chrono::DateTime<Utc> {
         Utc::now() + self.skew
+    }
+
+    /// Now, written the way somebody standing here would write it.
+    ///
+    /// `now()` is the lab's instant in UTC, and calling `.fixed_offset()` on it does not convert
+    /// anything: it keeps +00:00. An entry's day is taken from whatever offset its time carries, so
+    /// a correction made at ten in the evening in New York was being filed on tomorrow's date while
+    /// the entry it corrected sat on today's. Found by taking back a note and reading the dates.
+    pub fn now_here(&self) -> chrono::DateTime<chrono::FixedOffset> {
+        here(self.now(), chrono::Local::now().offset().fix())
     }
 
     /// How far this machine's clock is from the lab's, for saying so where it matters.
@@ -869,6 +930,77 @@ mod handing_over {
         s.keep_default("imaging", "microscope", "  ").unwrap();
         assert_eq!(s.default_for("imaging", "microscope").as_deref(), Some("Zeiss LSM 980"));
         assert_eq!(s.default_for("imaging", "nothing_set_here"), None);
+    }
+
+    /// An entry belongs to the day it was made where it was made, not the day it was in UTC.
+    ///
+    /// Taking a note back at ten in the evening in New York filed the correction on tomorrow's
+    /// date while the note itself sat on today's, because the correction's time carried +00:00 and
+    /// an entry's day comes from whatever offset its time has. Tested at an instant rather than at
+    /// whatever time the suite happens to run, so it fails wherever it is run from.
+    #[test]
+    fn an_entry_belongs_to_the_day_it_was_made_in() {
+        let just_after_midnight_utc = "2026-12-30T01:25:00Z".parse::<chrono::DateTime<Utc>>().unwrap();
+        let new_york = chrono::FixedOffset::west_opt(5 * 3600).unwrap();
+
+        let written = here(just_after_midnight_utc, new_york);
+        assert_eq!(written.date_naive().to_string(), "2026-12-29", "still the 29th for whoever wrote it");
+        assert_eq!(written.format("%H:%M").to_string(), "20:25");
+        assert_eq!(written.to_utc(), just_after_midnight_utc, "the same moment, said differently");
+
+        // What the bug did: keeping UTC's own offset puts it on the next day.
+        assert_eq!(just_after_midnight_utc.fixed_offset().date_naive().to_string(), "2026-12-30");
+    }
+
+    /// Undo takes back the last thing this session recorded, and then the one before.
+    #[test]
+    fn the_last_thing_recorded_can_be_taken_back() {
+        let (_tmp, mut s, lib, _stand) = lab();
+        let t = a_graph(&mut s, &lib);
+        let note = |s: &mut Store, what: &str| {
+            s.record(Draft {
+                track: t,
+                at: chrono::Local::now().fixed_offset(),
+                by: "SB".into(),
+                note: what.into(),
+                plan: None,
+                action: Action::Noted { targets: vec![] },
+            })
+            .unwrap()
+        };
+        let first = note(&mut s, "one");
+        let second = note(&mut s, "two");
+
+        assert_eq!(s.take_back("SB").unwrap(), Some(second), "the newest goes first");
+        assert!(s.track(t).unwrap().voided.contains_key(&second));
+        assert_eq!(s.take_back("SB").unwrap(), Some(first), "then the one before it");
+
+        // Starting the graph was recorded by this session too, but undo does not offer to take
+        // that back: it would be refused, and a button that exists to be refused is worse than
+        // no button.
+        assert_eq!(s.take_back("SB").unwrap(), None, "undo stops at the start of the graph");
+    }
+
+    /// Undoing is not itself undone by pressing undo again.
+    ///
+    /// A correction is an entry like any other, so without care the second press would take back
+    /// the first press and the two would cancel each other for ever.
+    #[test]
+    fn an_undo_is_not_something_undo_takes_back() {
+        let (_tmp, mut s, lib, _stand) = lab();
+        let t = a_graph(&mut s, &lib);
+        let only = s
+            .record(Draft {
+                track: t,
+                at: chrono::Local::now().fixed_offset(),
+                by: "SB".into(),
+                note: "one".into(),
+                plan: None,
+                action: Action::Noted { targets: vec![] },
+            })
+            .unwrap();
+        assert_eq!(s.take_back("SB").unwrap(), Some(only));
+        assert_eq!(s.take_back("SB").unwrap(), None, "the correction itself is not on the pile");
     }
 
     /// Initials are kept in capitals however they were typed.

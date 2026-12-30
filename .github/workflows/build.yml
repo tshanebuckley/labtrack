@@ -27,7 +27,11 @@ jobs:
         include:
           - { os: ubuntu-latest, name: linux-x64, bin: labtrack }
           - { os: windows-latest, name: windows-x64, bin: labtrack.exe }
-          - { os: macos-latest, name: macos-arm64, bin: labtrack }
+          # Pinned, not latest: the image the runner gives you should not change under a release.
+          # macos-26 is what macos-latest resolves to today, so this changes nothing about what is
+          # tested — it only stops it moving on its own. It is not a cure for the runner failing to
+          # start at all, which is a capacity problem at GitHub's end and the same pool either way.
+          - { os: macos-26, name: macos-arm64, bin: labtrack }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7

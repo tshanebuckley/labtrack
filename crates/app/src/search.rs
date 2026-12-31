@@ -15,7 +15,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use labtrack_core::condition::{Condition, FieldKind, VALUE};
+use labtrack_core::condition::{Asked, Asks, Condition, FieldKind, VALUE};
 use labtrack_core::library::Library;
 use labtrack_core::query::{self, Count, Day, Filter, Having, Op, Part, Status, Studies};
 use labtrack_core::report::{self, Row};

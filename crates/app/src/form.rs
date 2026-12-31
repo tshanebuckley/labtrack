@@ -15,7 +15,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use labtrack_core::Record;
-use labtrack_core::condition::{Condition, Field, FieldKind, items, text};
+use labtrack_core::condition::{Asked, Asks, Condition, Field, FieldKind, items, text};
 use labtrack_core::library::Library;
 use serde_json::Value;
 use std::rc::Rc;
@@ -108,7 +108,7 @@ pub fn with_defaults(
         .into_iter()
         .map(|mut f| {
             if let Some(theirs) = store.default_for(condition, &f.key) {
-                f.default = Some(theirs);
+                f.start = Some(theirs);
             }
             f
         })
@@ -152,21 +152,21 @@ impl RecordForm {
             let kind = match f.kind {
                 FieldKind::Date => {
                     let filled = now(&f.key).and_then(|d| d.parse().ok());
-                    Kind::Date(date_input(filled.or_else(|| a_day(f.default.as_deref())), window, cx))
+                    Kind::Date(date_input(filled.or_else(|| a_day(f.start.as_deref())), window, cx))
                 }
                 FieldKind::Items => {
                     let Some(child) = f.condition.as_deref().and_then(|c| lib.condition(c)).filter(|_| depth < 4).cloned() else {
                         continue;
                     };
                     let records = record.map(|r| items(r, &f.key)).unwrap_or_default();
-                    let forms = (0..records.len().max(f.min_items))
+                    let forms = (0..records.len().max(f.min_items as usize))
                         .map(|i| Self::nested(child.fields(), records.get(i), lib.clone(), depth + 1, window, cx))
                         .collect();
                     Kind::Items { child: Box::new(child), forms }
                 }
                 _ => {
                     let state =
-                        text_input(&now(&f.key).or(f.default.clone()).unwrap_or_default(), &example(f.placeholder.as_deref()), window, cx);
+                        text_input(&now(&f.key).or(f.start.clone()).unwrap_or_default(), &example(f.placeholder.as_deref()), window, cx);
                     let unit = f.units.first().map(|u| {
                         let unit = now(&f.unit_key()).filter(|u| !u.is_empty()).unwrap_or(u.value.clone());
                         text_input(&unit, "", window, cx)
@@ -238,11 +238,11 @@ impl Render for RecordForm {
                 }
                 Kind::Date(state) => labelled(label, DatePicker::new(state).cleanable(true).w_full(), cx).w(px(220.)).flex_grow(1.),
                 Kind::Items { child, forms } => {
-                    let full = f.max_items.is_some_and(|m| forms.len() >= m);
+                    let full = f.max_items.is_some_and(|m| forms.len() >= m as usize);
                     let mut list = div().flex().flex_col().gap_2();
                     for (n, form) in forms.iter().enumerate() {
                         let line = div().flex().gap_2().items_end().child(div().flex_1().min_w_0().child(form.clone()));
-                        list = list.child(line.when(forms.len() > f.min_items, |l| {
+                        list = list.child(line.when(forms.len() > f.min_items as usize, |l| {
                             l.child(Button::new(("remove", n + i * 100)).ghost().small().label("Remove").on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     if let Kind::Items { forms, .. } = &mut this.fields[i].1 {

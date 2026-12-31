@@ -1,7 +1,7 @@
 //! What a person does at the bench, as the entries that record it. The app's dialogs fill in these
 //! structs; the codes, the arithmetic and the checks of what was typed are here.
 
-use crate::condition::{Condition, FieldKind, check_fields, render_fields, text};
+use crate::condition::{Asked, Asks, Condition, FieldKind, check_fields, render_fields, text};
 use crate::event::*;
 use crate::library::{Form, Library, Takes, Vessel};
 use crate::{Record, Result, error::refuse, state::Track, store::Store, wells};

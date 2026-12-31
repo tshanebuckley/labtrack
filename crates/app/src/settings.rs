@@ -542,7 +542,7 @@ impl Shell {
         let theirs = self.store.group_defaults();
         let mut asked: Vec<(String, String, String)> = vec![];
         let mut add = |owner: &str, owner_name: &str, fields: &[labtrack_core::condition::Field]| {
-            for f in fields.iter().filter(|f| f.kind == labtrack_core::condition::FieldKind::Text && f.default.is_none()) {
+            for f in fields.iter().filter(|f| f.kind == labtrack_core::condition::FieldKind::Text && f.start.is_none()) {
                 asked.push((
                     format!("{owner}.{}", f.key),
                     format!("{owner_name}: {}", f.label.clone().unwrap_or_else(|| f.key.clone())),

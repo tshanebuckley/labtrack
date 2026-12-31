@@ -85,8 +85,22 @@ upgraded; a newer one is refused. Add a step to `MIGRATIONS` to change the schem
 **Other programs read labdomain, not labtrack.** What passes between programs is a document in
 [labdomain](https://github.com/tshanebuckley/labdomain)'s vocabulary (`lab:1`), a repository of its own with libraries for Rust,
 .NET and Python. It holds what a sample is, not how a label looks: that is LabelForge's. All of it is in the QR code, so there is no
-pairing, server or shared file. `vendor/labdomain` is a copy of its Rust crate, so that labtrack builds by itself; once that
-repository is on GitHub, a git dependency with a tag can take its place.
+pairing, server or shared file. `vendor/labdomain` is a copy of its Rust crate, so that labtrack builds by itself, and
+`vendor/labdomain/FROM` names the commit it came from. A copy drifts: this one sat several versions
+behind without anything noticing, and had none of the condition vocabulary at all. CI now clones
+that commit and refuses a copy that does not match it, so refreshing means updating the files and
+`FROM` together. A git dependency on a tag would end the copying, which is the better answer; it
+waits on the flake, which would then need an `outputHashes` entry rewritten at every bump.
+
+**Conditions are labdomain's.** `Condition`, `Field`, `FieldKind` and `Choice` come from
+`labdomain::forms`, not from labtrack, so a condition file opens the same way in LabelForge. The
+names on disk never changed: both programs had arrived at the same spelling (`allowCustom`,
+`maxLength`, `detailPrefix`), and the contract took theirs rather than inventing its own, so every
+`conditions/*.json` in `library/modules/` is a document of the contract untouched. What stays in
+`crates/core/src/condition.rs` is what labdomain has no business knowing: rendering a record as text
+and refusing one that is wrong, both of which need a `Library` to follow an `items` field into the
+condition its records belong to. They are traits (`Asks`, `Asked`) because the types are another
+crate's.
 
 **A module is the unit of what labtrack knows.** Everything a graph is made of — conditions, vessels, samples, graph templates —
 and the analysis that works its plate out live together in one folder under `library/modules/<id>/`, pinned to one commit

@@ -16,7 +16,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use labtrack_core::condition::{Condition, FieldKind, items, text};
+use labtrack_core::condition::{Asked, Asks, Condition, FieldKind, items, text};
 use labtrack_core::event::{Action, Class, Place, Target, moment, time_now};
 use labtrack_core::library::{Form, Library, Sample, StorageUnit, Takes};
 use labtrack_core::make::{self, Changes, Entry, Mode, NewVessel, Passage, Put, Run, Start, Take};
@@ -101,7 +101,10 @@ struct StainTable {
     /// Those there is a section on: a slide need not have all.
     on: Vec<bool>,
     name: Entity<InputState>,
-    stain: Condition,
+    /// Boxed: a condition carries every setting the shared contract knows, which is twenty of them,
+    /// and this table sits in the largest variant of `What`. Inline it made that variant big enough
+    /// for clippy to object, and the whole of it is read through a reference anyway.
+    stain: Box<Condition>,
     /// stains[row][region][field]
     stains: Vec<Vec<Vec<Entity<InputState>>>>,
 }
@@ -286,7 +289,7 @@ impl StainTable {
             on: vec![true; regions.len()],
             regions,
             name: text_input("", "e.g. Neural markers", window, cx),
-            stain,
+            stain: Box::new(stain),
             stains: vec![],
         };
         table.add(window, cx);

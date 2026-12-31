@@ -35,6 +35,26 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+      # vendor/labdomain is a copy of labdomain's Rust crate, so labtrack builds by itself. A copy
+      # drifts silently: this one sat several versions behind without anything noticing, and was
+      # missing the whole forms module. vendor/labdomain/FROM names the labdomain commit it came
+      # from, and this checks the copy really is that commit. Refreshing means updating both.
+      - name: The vendored labdomain is the commit it says it is
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          rev=$(tr -d '[:space:]' < vendor/labdomain/FROM)
+          test -n "$rev" || { echo "vendor/labdomain/FROM is empty"; exit 1; }
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/tshanebuckley/labdomain /tmp/labdomain
+          git -C /tmp/labdomain fetch --quiet --depth 1 origin "$rev"
+          git -C /tmp/labdomain checkout --quiet "$rev"
+          if ! diff -r /tmp/labdomain/rust/src vendor/labdomain/src; then
+            echo
+            echo "vendor/labdomain/src is not labdomain $rev."
+            echo "Copy labdomain/rust/src over vendor/labdomain/src and put the new commit in vendor/labdomain/FROM."
+            exit 1
+          fi
+          echo "vendor/labdomain is labdomain $rev"
       - name: Version agrees with the tag
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash

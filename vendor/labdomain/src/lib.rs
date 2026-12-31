@@ -12,6 +12,9 @@
 pub mod data;
 #[cfg(feature = "github")]
 pub mod files;
+
+/// What a program asks a person, so a form written in one is rendered by another.
+pub mod forms;
 #[cfg(feature = "github")]
 pub mod github;
 #[cfg(feature = "stand-in")]
@@ -99,6 +102,11 @@ pub struct Item {
 ///
 /// It names a code, not an id: a code is what is written on the tube and what a scan resolves, and
 /// it is the only name two programs share. `well` picks one well of a plate that carries one code.
+///
+/// This was a line of text in `details` until labdomain 1: the codes joined with commas, and a well
+/// joined to its code with a space, so `P-0001 A5` and a code containing a space read alike and
+/// nothing could tell a reader which it had. LabelForge matched the name `From` out of that bag to
+/// print it. Both of those are gone.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Source {
